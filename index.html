@@ -124,7 +124,23 @@ li button{min-height:40px;font-size:14px}
         <option value="none">Nincs szűrés</option>
       </select>
     </label>
-    <label>Magyar hang
+    <label>Hang forrása
+      <select id="tts"><option value="phone">Telefon hangja (ingyenes)</option><option value="openai">OpenAI emberi hang</option></select>
+    </label>
+    <label>OpenAI hang
+      <select id="oaVoice">
+        <option value="coral">Coral (női, meleg)</option><option value="nova">Nova (női, élénk)</option>
+        <option value="shimmer">Shimmer (női, lágy)</option><option value="sage">Sage (női, nyugodt)</option>
+        <option value="ash">Ash (férfi, mély)</option><option value="onyx">Onyx (férfi, nagyon mély)</option>
+        <option value="ballad">Ballad (férfi, lágy)</option><option value="echo">Echo (férfi)</option>
+        <option value="verse">Verse (férfi, kifejező)</option><option value="alloy">Alloy (semleges)</option>
+        <option value="fable">Fable (meseszerű)</option>
+      </select>
+    </label>
+    <label class="full">OpenAI API-kulcs (csak ezen a telefonon tárolódik)
+      <input type="password" id="oaKey" autocomplete="off" placeholder="sk-…">
+    </label>
+    <label>Telefon magyar hangja
       <select id="voice"><option value="">Legjobb elérhető</option></select>
     </label>
     <label>Beszéd tempója: <span id="rateOut"></span>
@@ -152,7 +168,7 @@ li button{min-height:40px;font-size:14px}
 <script>
 {
 const $=id=>document.getElementById(id);
-const S={cam:"",zoom:0,key:"",mode:"ocr",model:"claude-haiku-5-5",ink:"light",voice:"",rate:1.25,thr:175,t:62,b:98,l:5,r:95,interrupt:true,debug:false,speak:true,subonly:false};
+const S={tts:"phone",oaKey:"",oaVoice:"coral",cam:"",zoom:0,key:"",mode:"ocr",model:"claude-haiku-5-5",ink:"light",voice:"",rate:1.25,thr:175,t:62,b:98,l:5,r:95,interrupt:true,debug:false,speak:true,subonly:false};
 try{Object.assign(S,JSON.parse(localStorage.getItem("szinkron-elo")||"{}"))}catch(e){}
 const save=()=>{try{localStorage.setItem("szinkron-elo",JSON.stringify(S))}catch(e){}};
 
@@ -170,13 +186,13 @@ function rng(id,f){const el=$(id),o=$(id+"Out");el.value=S[id];const sh=()=>o.te
   el.addEventListener("input",()=>{S[id]=+el.value;if(id==="t"&&S.t>S.b-8)S.t=S.b-8;if(id==="b"&&S.b<S.t+8)S.b=S.t+8;sh();zoneUi();save()})}
 ["t","b","l","r"].forEach(k=>rng(k,v=>v+"%"));
 rng("rate",v=>v.toFixed(2).replace(".",",")+"×");rng("thr",v=>String(v));
-for(const k of ["key","mode","model","ink"]){$(k).value=S[k];$(k).addEventListener("change",e=>{S[k]=e.target.value.trim();save();if(k==="mode"){lastSig=null}})}
+for(const k of ["key","mode","model","ink","tts","oaKey","oaVoice"]){$(k).value=S[k];$(k).addEventListener("change",e=>{S[k]=e.target.value.trim();save();if(k==="mode"){lastSig=null}})}
 for(const k of ["interrupt","debug"]){$(k).checked=S[k];$(k).addEventListener("change",e=>{S[k]=e.target.checked;save();$("dbg").hidden=!S.debug})}
 $("dbg").hidden=!S.debug;zoneUi();
 if(!S.key)$("setBox").open=true;
 
 function voiceUi(){$("voiceBtn").setAttribute("aria-pressed",String(S.speak));$("voiceBtn").textContent=S.speak?"🔊 Hang":"🔇 Néma"}
-voiceUi();$("voiceBtn").addEventListener("click",()=>{S.speak=!S.speak;save();voiceUi();if(!S.speak)speechSynthesis.cancel();else{const v=bestVoice();msg(!v?"Nincs magyar hang a telefonon, az alapértelmezett szól.":"Magyar hang: "+vLabel(v)+" ("+voices.length+" magyar hang elérhető)"+(vq(v)<2?". A böngésző nem adja oda a prémium/továbbfejlesztett hangot.":""));speak("Ez egy hangteszt.")}});
+voiceUi();$("voiceBtn").addEventListener("click",()=>{unlocked=false;unlockAudio();S.speak=!S.speak;save();voiceUi();if(!S.speak)stopVoice();else if(useOA()){msg("Hang: OpenAI, "+S.oaVoice);speak("Ez egy hangteszt. Így szól a magyar szinkron.")}else{if(S.tts==="openai")msg("Add meg az OpenAI-kulcsot, addig a telefon hangja szól.",true);const v=bestVoice();msg(!v?"Nincs magyar hang a telefonon, az alapértelmezett szól.":"Magyar hang: "+vLabel(v)+" ("+voices.length+" magyar hang elérhető)"+(vq(v)<2?". A böngésző nem adja oda a prémium/továbbfejlesztett hangot.":""));speak("Ez egy hangteszt.")}});
 function viewUi(){$("app").classList.toggle("subonly",S.subonly);$("viewBtn").setAttribute("aria-pressed",String(S.subonly));$("viewBtn").textContent=S.subonly?"Kamera":"Csak felirat"}
 viewUi();$("viewBtn").addEventListener("click",()=>{S.subonly=!S.subonly;save();viewUi()});
 $("fsBtn").addEventListener("click",()=>{const d=document;(d.fullscreenElement?d.exitFullscreen():d.documentElement.requestFullscreen?.())?.catch?.(()=>{})});
@@ -259,26 +275,65 @@ async function visionRead(blob){
 }
 
 /* ---------- output ---------- */
-function show(en,hu,speaker){
+let lastHu="";
+function show(en,hu,speaker){lastHu=hu;
   $("tr").textContent=(speaker?speaker+": ":"")+hu;$("or").textContent=en;
   context.push({en,hu});if(context.length>8)context.shift();
   history.unshift({t:new Date().toLocaleTimeString("hu-HU"),en,hu:(speaker?speaker+": ":"")+hu});history=history.slice(0,50);renderHist();
   if(S.speak)speak(hu);
 }
-let speakTimer=null,ocrMs=0,trMs=0;
-const liveLabel=()=>"Élő"+(ocrMs?" · OCR "+(ocrMs/1000).toFixed(1).replace(".",",")+" s":"")+(trMs?" · ford. "+(trMs/1000).toFixed(1).replace(".",",")+" s":"");
-function speak(text){
+let speakTimer=null,ocrMs=0,trMs=0,ttsMs=0;
+const liveLabel=()=>"Élő"+(ocrMs?" · OCR "+(ocrMs/1000).toFixed(1).replace(".",",")+" s":"")+(trMs?" · ford. "+(trMs/1000).toFixed(1).replace(".",",")+" s":"")+(ttsMs&&useOA()?" · hang "+(ttsMs/1000).toFixed(1).replace(".",",")+" s":"");
+const player=new Audio();player.playsInline=true;
+let oaToken=0,oaQueue=Promise.resolve(),unlocked=false;
+function silentWav(){const n=800,buf=new ArrayBuffer(44+n),d=new DataView(buf),w=(o,t)=>[...t].forEach((c,i)=>d.setUint8(o+i,c.charCodeAt(0)));
+  w(0,"RIFF");d.setUint32(4,36+n,true);w(8,"WAVE");w(12,"fmt ");d.setUint32(16,16,true);d.setUint16(20,1,true);d.setUint16(22,1,true);
+  d.setUint32(24,8000,true);d.setUint32(28,8000,true);d.setUint16(32,1,true);d.setUint16(34,8,true);w(36,"data");d.setUint32(40,n,true);
+  for(let i=0;i<n;i++)d.setUint8(44+i,128);return URL.createObjectURL(new Blob([buf],{type:"audio/wav"}))}
+function unlockAudio(){   // iOS: the audio element must first play from a tap
+  if(unlocked)return;unlocked=true;player.src=silentWav();player.play().catch(()=>{unlocked=false});
+  if("speechSynthesis" in window){const u=new SpeechSynthesisUtterance("Szia");u.lang="hu-HU";u.volume=.01;speechSynthesis.speak(u)}
+}
+const useOA=()=>S.tts==="openai"&&S.oaKey;
+// append=true: the line only grew, so never cut off what is being said
+function speak(text,append){
+  if(useOA())return speakOA(text,append);
   if(!("speechSynthesis" in window)){msg("Ez a böngésző nem tud hangot lejátszani.",true);return}
   clearTimeout(speakTimer);
-  if(S.interrupt&&(speechSynthesis.speaking||speechSynthesis.pending))speechSynthesis.cancel();
+  const cut=S.interrupt&&!append;
+  if(cut&&(speechSynthesis.speaking||speechSynthesis.pending))speechSynthesis.cancel();
   speakTimer=setTimeout(()=>{
     try{speechSynthesis.resume()}catch(e){}
     const u=new SpeechSynthesisUtterance(text);u.lang="hu-HU";u.rate=S.rate;u.volume=1;
     const v=bestVoice();if(v)u.voice=v;
     u.onerror=e=>{if(e.error!=="interrupted"&&e.error!=="canceled")msg("A hangkimenet hibát jelzett: "+e.error,true)};
     speechSynthesis.speak(u);
-  },S.interrupt?80:0);
+  },cut?80:0);
 }
+async function fetchOA(text){
+  const r=await fetch("https://api.openai.com/v1/audio/speech",{method:"POST",
+    headers:{"content-type":"application/json","authorization":"Bearer "+S.oaKey},
+    body:JSON.stringify({model:"gpt-4o-mini-tts",voice:S.oaVoice,input:text,response_format:"mp3",
+      instructions:"Természetes, élő magyar kiejtéssel beszélj, mint egy profi szinkronszínész egy videojátékban. Kövesd a mondat érzelmét és tempóját, ne légy monoton."})});
+  if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error(r.status===401?"Hibás OpenAI-kulcs.":r.status===429?"OpenAI: túl sok kérés vagy elfogyott a keret.":"OpenAI-hiba ("+r.status+"): "+((j.error&&j.error.message)||""))}
+  return URL.createObjectURL(await r.blob());
+}
+function playUrl(url){return new Promise(res=>{
+  player.pause();player.src=url;player.playbackRate=S.rate;
+  const done=()=>{URL.revokeObjectURL(url);res()};player.onended=done;player.onerror=done;
+  player.play().catch(e=>{msg("A lejátszást a telefon letiltotta. Koppints a 🔊 gombra.",true);done()});
+})}
+function speakOA(text,append){
+  const my=++oaToken,t0=performance.now(),urlP=fetchOA(text);
+  urlP.then(()=>{ttsMs=performance.now()-t0}).catch(e=>msg(e.message,true));
+  if(S.interrupt&&!append){   // new line: drop the old one, play this as soon as it arrives
+    oaQueue=Promise.resolve();
+    urlP.then(url=>{if(my===oaToken)playUrl(url)}).catch(()=>{});
+  }else{                     // continuation or no-interrupt mode: play after the current one
+    oaQueue=oaQueue.then(()=>urlP).then(url=>playUrl(url)).catch(()=>{});
+  }
+}
+function stopVoice(){oaToken++;oaQueue=Promise.resolve();player.pause();try{speechSynthesis.cancel()}catch(e){}}
 function renderHist(){
   const ol=$("hist");ol.textContent="";$("histEmpty").hidden=history.length>0;
   for(const h of history){const li=document.createElement("li"),tm=document.createElement("time"),d=document.createElement("div"),b=document.createElement("button");
@@ -289,16 +344,37 @@ function clearSub(){$("tr").textContent="";$("or").textContent=""}
 
 /* ---------- pipeline ---------- */
 let seq=0,shownSeq=0,translatingNow=0;
+const recent=[];   // lines already translated in the last 60 s
+function seenRecently(en){const now=Date.now();while(recent.length&&now-recent[0].t>60000)recent.shift();return recent.some(r=>sim(en,r.en)>=.8)}
+// the subtitle grew (typewriter text, or a second sentence appeared under the first): return only the new words
+function extension(prev,cur){
+  if(!prev)return"";
+  const pw=norm(prev).split(" ").filter(Boolean),cw=cur.split(/\s+/).filter(Boolean),cn=cw.map(norm);
+  if(pw.length<2||cw.length<=pw.length)return"";
+  let same=0;for(let i=0;i<pw.length;i++)if(cn[i]===pw[i])same++;
+  return same>=Math.ceil(pw.length*.8)?cw.slice(pw.length).join(" ").trim():"";
+}
 async function commit(en){
   if(sim(en,lastSent)>=.82)return;          // same line still on screen
-  lastSent=en;const my=++seq;
+  const ext=extension(lastSent,en);
+  if(!ext&&seenRecently(en)){lastSent=en;return}   // already said a moment ago: do not repeat
+  if(ext&&seenRecently(en)){lastSent=en;return}
+  const base=lastSent,baseHu=lastHu;lastSent=en;recent.push({en,t:Date.now()});const my=++seq;
   if(Date.now()<backoff)return;
   translatingNow++;setState("Fordítok…","busy");const t0=performance.now();
-  try{const hu=await translate(en);trMs=performance.now()-t0;dbg("fordítás "+Math.round(trMs)+" ms");
-    if(hu&&my>shownSeq){shownSeq=my;show(en,hu)}msg("")}
+  try{const hu=await translate(ext||en);trMs=performance.now()-t0;dbg("fordítás "+Math.round(trMs)+" ms"+(ext?" (csak az új rész)":""));
+    if(hu&&my>shownSeq){shownSeq=my;
+      if(ext&&base&&baseHu){   // show the whole line, but speak only the new part
+        lastHu=baseHu+" "+hu;$("tr").textContent=lastHu;$("or").textContent=en;
+        context.push({en:ext,hu});if(context.length>8)context.shift();
+        if(history[0]&&history[0].en===base){history[0].en=en;history[0].hu=lastHu}renderHist();
+        if(S.speak)speak(hu,true);
+      }else show(en,hu)}
+    msg("")}
   catch(e){msg(e.ui||"Hálózati hiba a fordításnál.",true)}
   finally{translatingNow--;if(running&&!translatingNow)setState(liveLabel(),"on")}
 }
+
 let dbgLines=[];function dbg(s){if(!S.debug)return;dbgLines.push(s);dbgLines=dbgLines.slice(-4);$("dbg").textContent=dbgLines.join("\n")}
 
 let workers=[],readSeq=0,doneSeq=0;
@@ -399,7 +475,7 @@ async function start(){
   if(!S.key){$("setBox").open=true;$("key").focus();msg("Előbb add meg az API-kulcsot.",true);return}
   try{
     // speech must be unlocked from a tap on iOS
-    if("speechSynthesis" in window){const u=new SpeechSynthesisUtterance("Szia");u.lang="hu-HU";u.volume=.01;speechSynthesis.speak(u)}
+    unlockAudio();
     await openCam();$("empty").hidden=true;
     await ensureWorker();
     try{wake=await navigator.wakeLock?.request("screen")}catch(e){}
