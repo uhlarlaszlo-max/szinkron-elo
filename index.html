@@ -156,7 +156,7 @@ li button{min-height:40px;font-size:14px}
     <label>Zóna alja: <span id="bOut"></span><input type="range" id="b" min="10" max="100" step="1" value="98"></label>
     <label>Zóna bal széle: <span id="lOut"></span><input type="range" id="l" min="0" max="45" step="1" value="5"></label>
     <label>Zóna jobb széle: <span id="rOut"></span><input type="range" id="r" min="55" max="100" step="1" value="95"></label>
-    <label class="chk full"><input type="checkbox" id="interrupt"> Új sornál szakítsa meg a felolvasást (gyorsabb, de sorok maradhatnak ki)</label>
+    <label class="chk full"><input type="checkbox" id="interrupt" checked> Valós idő: mindig a legfrissebb mondat szól (a lemaradt sorok csak kiírva jelennek meg). Kikapcsolva minden sor elhangzik, de a hang lemaradhat.</label>
     <label class="chk full"><input type="checkbox" id="debug"> Felismert nyers szöveg mutatása a kamerán</label>
   </div>
 </details>
@@ -171,7 +171,7 @@ li button{min-height:40px;font-size:14px}
 <script>
 {
 const $=id=>document.getElementById(id);
-const S={tts:"phone",oaKey:"",oaVoice:"coral",cam:"",zoom:0,key:"",mode:"ocr",model:"claude-haiku-5-5",ink:"gta",voice:"",rate:1.25,thr:175,t:62,b:98,l:5,r:95,interrupt:false,debug:false,speak:true,subonly:false};
+const S={tts:"phone",oaKey:"",oaVoice:"coral",cam:"",zoom:0,key:"",mode:"ocr",model:"claude-haiku-5-5",ink:"gta",voice:"",rate:1.25,thr:175,t:62,b:98,l:5,r:95,interrupt:true,debug:false,speak:true,subonly:false};
 try{Object.assign(S,JSON.parse(localStorage.getItem("szinkron-elo")||"{}"))}catch(e){}
 const save=()=>{try{localStorage.setItem("szinkron-elo",JSON.stringify(S))}catch(e){}};
 
@@ -191,6 +191,7 @@ function rng(id,f){const el=$(id),o=$(id+"Out");el.value=S[id];const sh=()=>o.te
 rng("rate",v=>v.toFixed(2).replace(".",",")+"×");rng("thr",v=>String(v));
 for(const k of ["key","mode","model","ink","tts","oaKey","oaVoice"]){$(k).value=S[k];$(k).addEventListener("change",e=>{S[k]=e.target.value.trim();save();if(k==="mode"){lastSig=null}})}
 if(!S.mig8){S.interrupt=false;S.mig8=1;save()}
+if(!S.mig10){S.interrupt=true;S.mig10=1;save()}
 if(!S.mig9){if(S.ink==="light")S.ink="gta";S.mig9=1;save()}
 for(const k of ["interrupt","debug"]){$(k).checked=S[k];$(k).addEventListener("change",e=>{S[k]=e.target.checked;save();$("dbg").hidden=!S.debug})}
 $("dbg").hidden=!S.debug;zoneUi();
@@ -276,7 +277,7 @@ async function callClaude(content,maxTokens){
   if(j.stop_reason==="refusal")return"";
   return (j.content||[]).filter(b=>b.type==="text").map(b=>b.text).join("").trim();
 }
-const SYS="You dub English subtitles of Grand Theft Auto VI (a crime story set in Vice City and the state of Leonida; main characters Lucia and Jason) into Hungarian for a player in real time. Translate into natural, spoken, street-level colloquial Hungarian that sounds right when read aloud by a voice actor: keep the tone, slang, humour and swearing level of the original, do not soften or censor it. Keep character, gang, brand and place names unchanged (Vice City, Leonida, Lucia, Jason). Keep it about as short as the original. The text comes from OCR of a TV photo: fix obvious OCR errors silently.";
+const SYS="You dub English subtitles of Grand Theft Auto VI (a crime story set in Vice City and the state of Leonida; main characters Lucia and Jason) into Hungarian for a player in real time. Translate into natural, spoken, street-level colloquial Hungarian that sounds right when read aloud by a voice actor: keep the tone, slang, humour and swearing level of the original, do not soften or censor it. Keep character, gang, brand and place names unchanged (Vice City, Leonida, Lucia, Jason). This is live dubbing: the Hungarian must be speakable in no more time than the English line, so prefer the shortest natural phrasing and drop filler words, while keeping the meaning. The text comes from OCR of a TV photo: fix obvious OCR errors silently.";
 async function translate(en){
   const key=norm(en);if(cache.has(key))return cache.get(key);
   const ctx=context.slice(-4).map(c=>"EN: "+c.en+"\nHU: "+c.hu).join("\n");
@@ -300,17 +301,25 @@ function show(en,hu,speaker){lastHu=hu;
 }
 let speakTimer=null,ocrMs=0,trMs=0,ttsMs=0;
 const liveLabel=()=>"Élő"+(ocrMs?" · OCR "+(ocrMs/1000).toFixed(1).replace(".",",")+" s":"")+(trMs?" · ford. "+(trMs/1000).toFixed(1).replace(".",",")+" s":"")+(ttsMs&&useOA()?" · hang "+(ttsMs/1000).toFixed(1).replace(".",",")+" s":"")+(backlog>1?" · sorban "+(backlog-1):"");
-const player=new Audio();player.playsInline=true;
-let oaToken=0,oaQueue=Promise.resolve(),unlocked=false;
+const player=new Audio();player.playsInline=true;   // used when streaming is not available
+const keep=new Audio();keep.loop=true;keep.playsInline=true;   // keeps iOS in playback mode so Web Audio is not muted
+let unlocked=false,actx=null,backlog=0,gen=0,playHead=0,sources=[],chain=Promise.resolve();
 function silentWav(){const n=800,buf=new ArrayBuffer(44+n),d=new DataView(buf),w=(o,t)=>[...t].forEach((c,i)=>d.setUint8(o+i,c.charCodeAt(0)));
   w(0,"RIFF");d.setUint32(4,36+n,true);w(8,"WAVE");w(12,"fmt ");d.setUint32(16,16,true);d.setUint16(20,1,true);d.setUint16(22,1,true);
   d.setUint32(24,8000,true);d.setUint32(28,8000,true);d.setUint16(32,1,true);d.setUint16(34,8,true);w(36,"data");d.setUint32(40,n,true);
   for(let i=0;i<n;i++)d.setUint8(44+i,128);return URL.createObjectURL(new Blob([buf],{type:"audio/wav"}))}
-function unlockAudio(){   // iOS: the audio element must first play from a tap
+function ensureCtx(){try{if(!actx)actx=new(window.AudioContext||window.webkitAudioContext)();if(actx.state!=="running")actx.resume().catch(()=>{})}catch(e){actx=null}}
+function unlockAudio(){   // iOS: audio must first start from a tap
+  try{if(navigator.audioSession)navigator.audioSession.type="playback"}catch(e){}
+  ensureCtx();
+  if(actx){const b=actx.createBuffer(1,240,24000),src=actx.createBufferSource();src.buffer=b;src.connect(actx.destination);src.start()}
+  if(keep.paused){keep.src=keep.src||silentWav();keep.volume=.01;keep.play().catch(()=>{})}
   if(unlocked)return;unlocked=true;player.src=silentWav();player.play().catch(()=>{unlocked=false});
   if("speechSynthesis" in window){const u=new SpeechSynthesisUtterance("Szia");u.lang="hu-HU";u.volume=.01;speechSynthesis.speak(u)}
 }
 const useOA=()=>S.tts==="openai"&&S.oaKey;
+function setVerr(t){$("verr").textContent=t;$("verr").hidden=!t}
+const catchUp=()=>backlog>=3?1.35:backlog===2?1.2:1;
 // append=true: the line only grew, so never cut off what is being said
 function speak(text,append){
   if(useOA())return speakOA(text,append);
@@ -330,36 +339,58 @@ function speakPhone(text,append){
     speechSynthesis.speak(u);
   },cut?80:0);
 }
-async function fetchOA(text){
+const OA_INSTR="Természetes, élő magyar kiejtéssel beszélj, mint egy profi szinkronszínész egy GTA-játékban: laza, utcai, magabiztos hangon, pörgős tempóban, szünetek nélkül. Kövesd a mondat érzelmét, ne légy monoton.";
+async function oaRequest(text,fmt){
   const r=await fetch("https://api.openai.com/v1/audio/speech",{method:"POST",
     headers:{"content-type":"application/json","authorization":"Bearer "+S.oaKey},
-    body:JSON.stringify({model:"gpt-4o-mini-tts",voice:S.oaVoice,input:text,response_format:"mp3",
-      instructions:"Természetes, élő magyar kiejtéssel beszélj, mint egy profi szinkronszínész egy GTA-játékban: laza, utcai, magabiztos hangon. Kövesd a mondat érzelmét és tempóját, ne légy monoton."})});
+    body:JSON.stringify({model:"gpt-4o-mini-tts",voice:S.oaVoice,input:text,response_format:fmt,instructions:OA_INSTR})});
   if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error(r.status===401?"Hibás OpenAI-kulcs.":(j.error&&j.error.code==="insufficient_quota")?"Az OpenAI-fiókon nincs kredit: tölts fel egyenleget a platform.openai.com Billing oldalán.":r.status===429?"OpenAI: túl sok kérés, várj egy kicsit.":"OpenAI-hiba ("+r.status+"): "+((j.error&&j.error.message)||""))}
-  return URL.createObjectURL(await r.blob());
+  return r;
 }
-let backlog=0;
-const catchUp=()=>backlog>=3?1.35:backlog===2?1.2:1;   // behind: speak faster instead of skipping
+function oaError(e){setVerr("OpenAI-hang hiba ("+new Date().toLocaleTimeString("hu-HU")+"): "+(e instanceof TypeError?"a böngésző nem érte el az OpenAI-t ("+e.message+")":e.message)+" A telefon hangja szól helyette.")}
+const audioLeft=()=>actx?Math.max(0,playHead-actx.currentTime):0;
+function cutAudio(){for(const x of sources){try{x.stop()}catch(e){}}sources=[];if(actx)playHead=actx.currentTime;player.pause()}
+// plays 24 kHz 16-bit PCM while it is still being generated
+async function streamPlay(r,my,t0){
+  const rd=r.body.getReader();let carry=null,first=true;
+  for(;;){
+    const {done,value}=await rd.read();if(done)break;
+    if(my!==gen){try{rd.cancel()}catch(e){}return}
+    let bytes=value;
+    if(carry){const m=new Uint8Array(carry.length+bytes.length);m.set(carry);m.set(bytes,carry.length);bytes=m;carry=null}
+    if(bytes.length%2){carry=bytes.slice(-1);bytes=bytes.slice(0,-1)}
+    const n=bytes.length>>1;if(!n)continue;
+    const dv=new DataView(bytes.buffer,bytes.byteOffset,n*2),buf=actx.createBuffer(1,n,24000),ch=buf.getChannelData(0);
+    for(let i=0;i<n;i++)ch[i]=dv.getInt16(i*2,true)/32768;
+    const src=actx.createBufferSource();src.buffer=buf;src.connect(actx.destination);
+    const at=Math.max(playHead,actx.currentTime+.04);src.start(at);playHead=at+buf.duration;sources.push(src);
+    src.onended=()=>{sources=sources.filter(x=>x!==src)};
+    if(first){first=false;ttsMs=performance.now()-t0}
+  }
+}
 function playUrl(url){return new Promise(res=>{
   player.pause();player.src=url;player.playbackRate=Math.min(2,S.rate*catchUp());
   const done=()=>{URL.revokeObjectURL(url);res()};player.onended=done;player.onerror=done;
   player.play().catch(e=>{setVerr("Az iPhone letiltotta az OpenAI-hang lejátszását ("+(e.name||e)+"). Koppints a 🔊 gombra, majd próbáld újra.");done()});
 })}
-function setVerr(t){$("verr").textContent=t;$("verr").hidden=!t}
 function speakOA(text,append){
-  const my=++oaToken,t0=performance.now(),urlP=fetchOA(text);
-  urlP.then(()=>{ttsMs=performance.now()-t0;setVerr("")}).catch(e=>{
-    setVerr("OpenAI-hang hiba ("+new Date().toLocaleTimeString("hu-HU")+"): "+(e instanceof TypeError?"a böngésző nem érte el az OpenAI-t ("+e.message+")":e.message)+" A telefon hangja szól helyette.");
-    if(my===oaToken)speakPhone(text,append)});
-  if(S.interrupt&&!append){   // new line: drop the old one, play this as soon as it arrives
-    oaQueue=Promise.resolve();
-    urlP.then(url=>{if(my===oaToken)playUrl(url)}).catch(()=>{});
-  }else{                     // every line in order: play after the current one
-    backlog++;
-    oaQueue=oaQueue.then(()=>urlP).then(url=>playUrl(url)).catch(()=>{}).finally(()=>{backlog--});
+  ensureCtx();
+  const streaming=!!(actx&&window.ReadableStream);
+  if(S.interrupt&&!append){   // live: a newer line replaces whatever is waiting; a line about to finish may end first
+    gen++;chain=Promise.resolve();
+    if(audioLeft()>.8||!streaming)cutAudio();
   }
+  const my=gen,t0=performance.now(),req=oaRequest(text,streaming?"pcm":"mp3");req.catch(()=>{});
+  backlog++;
+  chain=chain.then(async()=>{
+    if(my!==gen)return;
+    let r;try{r=await req}catch(e){oaError(e);if(my===gen)speakPhone(text,true);return}
+    setVerr("");
+    if(streaming&&r.body&&r.body.getReader)await streamPlay(r,my,t0);
+    else{const url=URL.createObjectURL(await r.blob());ttsMs=performance.now()-t0;if(my===gen)await playUrl(url)}
+  }).catch(()=>{}).finally(()=>{backlog=Math.max(0,backlog-1)});
 }
-function stopVoice(){oaToken++;oaQueue=Promise.resolve();player.pause();try{speechSynthesis.cancel()}catch(e){}}
+function stopVoice(){gen++;chain=Promise.resolve();cutAudio();try{speechSynthesis.cancel()}catch(e){}}
 function renderHist(){
   const ol=$("hist");ol.textContent="";$("histEmpty").hidden=history.length>0;
   for(const h of history){const li=document.createElement("li"),tm=document.createElement("time"),d=document.createElement("div"),b=document.createElement("button");
@@ -442,7 +473,7 @@ async function tickVision(v){
 function checkEmpty(){if(lastSeen&&Date.now()-lastSeen>3500){clearSub();lastSent="";lastSeen=0}}
 
 let lastCT=-1,lastCTt=0,stallStart=0,stallWhy="",reopening=false,stalls=0,ocrHoldUntil=0;
-const speakingNow=()=>("speechSynthesis" in window&&speechSynthesis.speaking)||!player.paused;
+const speakingNow=()=>("speechSynthesis" in window&&speechSynthesis.speaking)||!player.paused||audioLeft()>0;
 function diag(t){$("diag").textContent=t;$("diag").hidden=!t;dbg(t)}
 function watchdog(v){
   const now=performance.now();
