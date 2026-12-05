@@ -160,7 +160,7 @@ $("dbg").hidden=!S.debug;zoneUi();
 if(!S.key)$("setBox").open=true;
 
 function voiceUi(){$("voiceBtn").setAttribute("aria-pressed",String(S.speak));$("voiceBtn").textContent=S.speak?"🔊 Hang":"🔇 Néma"}
-voiceUi();$("voiceBtn").addEventListener("click",()=>{S.speak=!S.speak;save();voiceUi();if(!S.speak)speechSynthesis.cancel()});
+voiceUi();$("voiceBtn").addEventListener("click",()=>{S.speak=!S.speak;save();voiceUi();if(!S.speak)speechSynthesis.cancel();else{const v=voices.find(v=>v.name===S.voice)||voices[0];msg(v?"Magyar hang: "+v.name:"Nincs magyar hang a telefonon, az alapértelmezett szól.");speak("Ez egy hangteszt.")}});
 function viewUi(){$("app").classList.toggle("subonly",S.subonly);$("viewBtn").setAttribute("aria-pressed",String(S.subonly));$("viewBtn").textContent=S.subonly?"Kamera":"Csak felirat"}
 viewUi();$("viewBtn").addEventListener("click",()=>{S.subonly=!S.subonly;save();viewUi()});
 $("fsBtn").addEventListener("click",()=>{const d=document;(d.fullscreenElement?d.exitFullscreen():d.documentElement.requestFullscreen?.())?.catch?.(()=>{})});
@@ -194,7 +194,7 @@ function grab(v,forOcr){
   const box=$("vf").getBoundingClientRect(),va=W/H,ba=box.width/box.height;
   let vx=0,vy=0,vw=W,vh=H;if(va>ba){vw=H*ba;vx=(W-vw)/2}else{vh=W/ba;vy=(H-vh)/2}
   const sx=vx+vw*S.l/100,sy=vy+vh*S.t/100,sw=vw*(S.r-S.l)/100,sh=vh*(S.b-S.t)/100;
-  const scale=Math.min(1,(forOcr?1400:1280)/sw);
+  const scale=Math.min(1,(forOcr?960:1280)/sw);
   crop.width=Math.round(sw*scale);crop.height=Math.round(sh*scale);
   const c=crop.getContext("2d",{willReadFrequently:true});c.drawImage(v,sx,sy,sw,sh,0,0,crop.width,crop.height);
   const tc=tiny.getContext("2d",{willReadFrequently:true});tc.drawImage(crop,0,0,64,16);
@@ -214,6 +214,7 @@ const diff=(a,b)=>{if(!a||!b)return 999;let s=0;for(let i=0;i<a.length;i++)s+=Ma
 async function callClaude(content,maxTokens){
   if(!S.key)throw{ui:"Add meg az API-kulcsot a Beállításokban."};
   const body={model:S.model,max_tokens:maxTokens,output_config:{effort:"low"},messages:[{role:"user",content}]};
+  if(S.model==="claude-haiku-5-5")body.thinking={type:"disabled"};
   const headers={"content-type":"application/json","x-api-key":S.key,"anthropic-version":"2026-10-21","anthropic-dangerous-direct-browser-access":"true"};
   if(S.model==="claude-opus-5-5"){headers["anthropic-beta"]="server-side-fallback-2026-07-01";body.fallbacks="default"}
   const r=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers,body:JSON.stringify(body)});
@@ -227,7 +228,7 @@ const SYS="You dub English video game subtitles into Hungarian for a player in r
 async function translate(en){
   const key=norm(en);if(cache.has(key))return cache.get(key);
   const ctx=context.slice(-4).map(c=>"EN: "+c.en+"\nHU: "+c.hu).join("\n");
-  const txt=await callClaude([{type:"text",text:SYS+(ctx?"\n\nPrevious lines for consistency:\n"+ctx:"")+"\n\nTranslate this line. Reply with the Hungarian text only, nothing else. If it is clearly not dialogue (menu noise, garbage), reply with an empty line.\n\nEN: "+en}],1500);
+  const txt=await callClaude([{type:"text",text:SYS+(ctx?"\n\nPrevious lines for consistency:\n"+ctx:"")+"\n\nTranslate this line. Reply with the Hungarian text only, nothing else. If it is clearly not dialogue (menu noise, garbage), reply with an empty line.\n\nEN: "+en}],400);
   const hu=txt.replace(/^HU:\s*/i,"").trim();cache.set(key,hu);return hu;
 }
 async function visionRead(blob){
@@ -244,12 +245,18 @@ function show(en,hu,speaker){
   history.unshift({t:new Date().toLocaleTimeString("hu-HU"),en,hu:(speaker?speaker+": ":"")+hu});history=history.slice(0,50);renderHist();
   if(S.speak)speak(hu);
 }
+let speakTimer=null;
 function speak(text){
-  if(!("speechSynthesis" in window))return;
-  if(S.interrupt)speechSynthesis.cancel();
-  const u=new SpeechSynthesisUtterance(text);u.lang="hu-HU";u.rate=S.rate;
-  const v=voices.find(v=>v.name===S.voice)||voices[0];if(v)u.voice=v;
-  speechSynthesis.speak(u);
+  if(!("speechSynthesis" in window)){msg("Ez a böngésző nem tud hangot lejátszani.",true);return}
+  clearTimeout(speakTimer);
+  if(S.interrupt&&(speechSynthesis.speaking||speechSynthesis.pending))speechSynthesis.cancel();
+  speakTimer=setTimeout(()=>{
+    try{speechSynthesis.resume()}catch(e){}
+    const u=new SpeechSynthesisUtterance(text);u.lang="hu-HU";u.rate=S.rate;u.volume=1;
+    const v=voices.find(v=>v.name===S.voice)||voices[0];if(v)u.voice=v;
+    u.onerror=e=>{if(e.error!=="interrupted"&&e.error!=="canceled")msg("A hangkimenet hibát jelzett: "+e.error,true)};
+    speechSynthesis.speak(u);
+  },S.interrupt?80:0);
 }
 function renderHist(){
   const ol=$("hist");ol.textContent="";$("histEmpty").hidden=history.length>0;
@@ -260,16 +267,16 @@ function renderHist(){
 function clearSub(){$("tr").textContent="";$("or").textContent=""}
 
 /* ---------- pipeline ---------- */
-async function pump(){
-  if(translating||!pending||Date.now()<backoff)return;
-  const en=pending;pending=null;translating=true;setState("Fordítok…","busy");const t0=performance.now();
-  try{const hu=await translate(en);if(hu)show(en,hu);dbg("fordítás "+Math.round(performance.now()-t0)+" ms");msg("")}
-  catch(e){msg(e.ui||"Hálózati hiba a fordításnál.",true)}
-  finally{translating=false;if(running)setState("Élő","on");if(pending)pump()}
-}
-function commit(en){
+let seq=0,shownSeq=0;
+async function commit(en){
   if(sim(en,lastSent)>=.82)return;          // same line still on screen
-  lastSent=en;pending=en;pump();
+  lastSent=en;const my=++seq;
+  if(Date.now()<backoff)return;
+  setState("Fordítok…","busy");const t0=performance.now();
+  try{const hu=await translate(en);dbg("fordítás "+Math.round(performance.now()-t0)+" ms");
+    if(hu&&my>shownSeq){shownSeq=my;show(en,hu)}msg("")}
+  catch(e){msg(e.ui||"Hálózati hiba a fordításnál.",true)}
+  finally{if(running)setState("Élő","on")}
 }
 let dbgLines=[];function dbg(s){if(!S.debug)return;dbgLines.push(s);dbgLines=dbgLines.slice(-4);$("dbg").textContent=dbgLines.join("\n")}
 
@@ -317,7 +324,7 @@ async function start(){
   if(!S.key){$("setBox").open=true;$("key").focus();msg("Előbb add meg az API-kulcsot.",true);return}
   try{
     // speech must be unlocked from a tap on iOS
-    if("speechSynthesis" in window){const u=new SpeechSynthesisUtterance(" ");u.volume=0;speechSynthesis.speak(u)}
+    if("speechSynthesis" in window){const u=new SpeechSynthesisUtterance("Szia");u.lang="hu-HU";u.volume=.01;speechSynthesis.speak(u)}
     stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30}},audio:false});
     const v=$("vid");v.srcObject=stream;await v.play().catch(()=>{});$("empty").hidden=true;
     await ensureWorker();
