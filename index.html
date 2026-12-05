@@ -197,6 +197,9 @@ function viewUi(){$("app").classList.toggle("subonly",S.subonly);$("viewBtn").se
 viewUi();$("viewBtn").addEventListener("click",()=>{S.subonly=!S.subonly;save();viewUi()});
 $("fsBtn").addEventListener("click",()=>{const d=document;(d.fullscreenElement?d.exitFullscreen():d.documentElement.requestFullscreen?.())?.catch?.(()=>{})});
 
+function oaKeyChanged(){S.oaKey=$("oaKey").value.trim();if(S.oaKey&&S.tts!=="openai"){S.tts="openai";S.oaAuto=1;$("tts").value="openai";msg("OpenAI-hang bekapcsolva.")}save()}
+$("oaKey").addEventListener("input",oaKeyChanged);$("oaKey").addEventListener("change",oaKeyChanged);
+if(S.oaKey&&S.tts!=="openai"&&!S.oaAuto){S.tts="openai";S.oaAuto=1;$("tts").value="openai";save()}   // key saved before this version: switch once
 let voices=[];
 const vid=v=>v.voiceURI||v.name;
 function vq(v){const t=((v.voiceURI||"")+" "+v.name).toLowerCase();return /premium|prémium/.test(t)?3:/enhanced|továbbfejlesztett|siri/.test(t)?2:/compact/.test(t)?0:1}
@@ -298,6 +301,9 @@ const useOA=()=>S.tts==="openai"&&S.oaKey;
 // append=true: the line only grew, so never cut off what is being said
 function speak(text,append){
   if(useOA())return speakOA(text,append);
+  speakPhone(text,append);
+}
+function speakPhone(text,append){
   if(!("speechSynthesis" in window)){msg("Ez a böngésző nem tud hangot lejátszani.",true);return}
   clearTimeout(speakTimer);
   const cut=S.interrupt&&!append;
@@ -315,7 +321,7 @@ async function fetchOA(text){
     headers:{"content-type":"application/json","authorization":"Bearer "+S.oaKey},
     body:JSON.stringify({model:"gpt-4o-mini-tts",voice:S.oaVoice,input:text,response_format:"mp3",
       instructions:"Természetes, élő magyar kiejtéssel beszélj, mint egy profi szinkronszínész egy videojátékban. Kövesd a mondat érzelmét és tempóját, ne légy monoton."})});
-  if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error(r.status===401?"Hibás OpenAI-kulcs.":r.status===429?"OpenAI: túl sok kérés vagy elfogyott a keret.":"OpenAI-hiba ("+r.status+"): "+((j.error&&j.error.message)||""))}
+  if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error(r.status===401?"Hibás OpenAI-kulcs.":(j.error&&j.error.code==="insufficient_quota")?"Az OpenAI-fiókon nincs kredit: tölts fel egyenleget a platform.openai.com Billing oldalán.":r.status===429?"OpenAI: túl sok kérés, várj egy kicsit.":"OpenAI-hiba ("+r.status+"): "+((j.error&&j.error.message)||""))}
   return URL.createObjectURL(await r.blob());
 }
 function playUrl(url){return new Promise(res=>{
@@ -325,7 +331,9 @@ function playUrl(url){return new Promise(res=>{
 })}
 function speakOA(text,append){
   const my=++oaToken,t0=performance.now(),urlP=fetchOA(text);
-  urlP.then(()=>{ttsMs=performance.now()-t0}).catch(e=>msg(e.message,true));
+  urlP.then(()=>{ttsMs=performance.now()-t0}).catch(e=>{
+    msg((e instanceof TypeError?"Nem sikerült elérni az OpenAI-t ("+e.message+").":e.message)+" Addig a telefon hangja szól.",true);
+    if(my===oaToken)speakPhone(text,append)});
   if(S.interrupt&&!append){   // new line: drop the old one, play this as soon as it arrives
     oaQueue=Promise.resolve();
     urlP.then(url=>{if(my===oaToken)playUrl(url)}).catch(()=>{});
@@ -480,7 +488,7 @@ async function start(){
     await ensureWorker();
     try{wake=await navigator.wakeLock?.request("screen")}catch(e){}
     running=true;lastSig=null;prevRead="";stableText="";lastSent="";
-    $("go").textContent="■ Leállítás";$("go").classList.add("stop");setState(liveLabel(),"on");msg("Figyelem a feliratot…");loop();
+    $("go").textContent="■ Leállítás";$("go").classList.add("stop");setState(liveLabel(),"on");msg("Figyelem a feliratot… Hang: "+(useOA()?"OpenAI ("+S.oaVoice+")":"telefon"));loop();
   }catch(e){msg(e.ui||(e&&e.name==="NotAllowedError"?"A kamera-engedélyt megtagadták. Engedélyezd a böngésző beállításaiban.":"Nem sikerült elindítani a kamerát: "+(e&&e.message||e)),true);stop()}
 }
 function stop(){
