@@ -155,7 +155,7 @@ li button{min-height:40px;font-size:14px}
     <label>Zóna alja: <span id="bOut"></span><input type="range" id="b" min="10" max="100" step="1" value="98"></label>
     <label>Zóna bal széle: <span id="lOut"></span><input type="range" id="l" min="0" max="45" step="1" value="5"></label>
     <label>Zóna jobb széle: <span id="rOut"></span><input type="range" id="r" min="55" max="100" step="1" value="95"></label>
-    <label class="chk full"><input type="checkbox" id="interrupt" checked> Új sornál szakítsa meg a felolvasást (jobb szinkron)</label>
+    <label class="chk full"><input type="checkbox" id="interrupt"> Új sornál szakítsa meg a felolvasást (gyorsabb, de sorok maradhatnak ki)</label>
     <label class="chk full"><input type="checkbox" id="debug"> Felismert nyers szöveg mutatása a kamerán</label>
   </div>
 </details>
@@ -170,7 +170,7 @@ li button{min-height:40px;font-size:14px}
 <script>
 {
 const $=id=>document.getElementById(id);
-const S={tts:"phone",oaKey:"",oaVoice:"coral",cam:"",zoom:0,key:"",mode:"ocr",model:"claude-haiku-5-5",ink:"light",voice:"",rate:1.25,thr:175,t:62,b:98,l:5,r:95,interrupt:true,debug:false,speak:true,subonly:false};
+const S={tts:"phone",oaKey:"",oaVoice:"coral",cam:"",zoom:0,key:"",mode:"ocr",model:"claude-haiku-5-5",ink:"light",voice:"",rate:1.25,thr:175,t:62,b:98,l:5,r:95,interrupt:false,debug:false,speak:true,subonly:false};
 try{Object.assign(S,JSON.parse(localStorage.getItem("szinkron-elo")||"{}"))}catch(e){}
 const save=()=>{try{localStorage.setItem("szinkron-elo",JSON.stringify(S))}catch(e){}};
 
@@ -189,6 +189,7 @@ function rng(id,f){const el=$(id),o=$(id+"Out");el.value=S[id];const sh=()=>o.te
 ["t","b","l","r"].forEach(k=>rng(k,v=>v+"%"));
 rng("rate",v=>v.toFixed(2).replace(".",",")+"×");rng("thr",v=>String(v));
 for(const k of ["key","mode","model","ink","tts","oaKey","oaVoice"]){$(k).value=S[k];$(k).addEventListener("change",e=>{S[k]=e.target.value.trim();save();if(k==="mode"){lastSig=null}})}
+if(!S.mig8){S.interrupt=false;S.mig8=1;save()}
 for(const k of ["interrupt","debug"]){$(k).checked=S[k];$(k).addEventListener("change",e=>{S[k]=e.target.checked;save();$("dbg").hidden=!S.debug})}
 $("dbg").hidden=!S.debug;zoneUi();
 if(!S.key)$("setBox").open=true;
@@ -225,7 +226,7 @@ function sim(a,b){a=norm(a);b=norm(b);if(!a&&!b)return 1;if(!a||!b)return 0;
 function cleanOcr(data){
   const lines=(data.lines||[]).filter(l=>l.confidence>=50).map(l=>l.text.trim())
     .filter(t=>{const letters=(t.match(/[A-Za-z]/g)||[]).length;return letters>=3&&letters/t.replace(/\s/g,"").length>=.6});
-  return lines.join(" ").replace(/\s+/g," ").replace(/[|_~]+/g,"").trim();
+  return lines.join(" ").replace(/\s+/g," ").replace(/(^|\s)[|\]\[!l](?=\s|$)/g,"$1I").replace(/[|_~]+/g,"").trim();   // OCR reads a lone "I" as | ] [ ! l
 }
 
 /* ---------- frame capture ---------- */
@@ -288,7 +289,7 @@ function show(en,hu,speaker){lastHu=hu;
   if(S.speak)speak(hu);
 }
 let speakTimer=null,ocrMs=0,trMs=0,ttsMs=0;
-const liveLabel=()=>"Élő"+(ocrMs?" · OCR "+(ocrMs/1000).toFixed(1).replace(".",",")+" s":"")+(trMs?" · ford. "+(trMs/1000).toFixed(1).replace(".",",")+" s":"")+(ttsMs&&useOA()?" · hang "+(ttsMs/1000).toFixed(1).replace(".",",")+" s":"");
+const liveLabel=()=>"Élő"+(ocrMs?" · OCR "+(ocrMs/1000).toFixed(1).replace(".",",")+" s":"")+(trMs?" · ford. "+(trMs/1000).toFixed(1).replace(".",",")+" s":"")+(ttsMs&&useOA()?" · hang "+(ttsMs/1000).toFixed(1).replace(".",",")+" s":"")+(backlog>1?" · sorban "+(backlog-1):"");
 const player=new Audio();player.playsInline=true;
 let oaToken=0,oaQueue=Promise.resolve(),unlocked=false;
 function silentWav(){const n=800,buf=new ArrayBuffer(44+n),d=new DataView(buf),w=(o,t)=>[...t].forEach((c,i)=>d.setUint8(o+i,c.charCodeAt(0)));
@@ -309,12 +310,13 @@ function speakPhone(text,append){
   if(!("speechSynthesis" in window)){msg("Ez a böngésző nem tud hangot lejátszani.",true);return}
   clearTimeout(speakTimer);
   const cut=S.interrupt&&!append;
-  if(cut&&(speechSynthesis.speaking||speechSynthesis.pending))speechSynthesis.cancel();
+  if(cut&&(speechSynthesis.speaking||speechSynthesis.pending)){speechSynthesis.cancel();backlog=0}
   speakTimer=setTimeout(()=>{
     try{speechSynthesis.resume()}catch(e){}
-    const u=new SpeechSynthesisUtterance(text);u.lang="hu-HU";u.rate=S.rate;u.volume=1;
+    const u=new SpeechSynthesisUtterance(text);u.lang="hu-HU";u.volume=1;
+    backlog++;u.rate=Math.min(2,S.rate*catchUp());u.onend=()=>{backlog=Math.max(0,backlog-1)};
     const v=bestVoice();if(v)u.voice=v;
-    u.onerror=e=>{if(e.error!=="interrupted"&&e.error!=="canceled")msg("A hangkimenet hibát jelzett: "+e.error,true)};
+    u.onerror=e=>{backlog=Math.max(0,backlog-1);if(e.error!=="interrupted"&&e.error!=="canceled")msg("A hangkimenet hibát jelzett: "+e.error,true)};
     speechSynthesis.speak(u);
   },cut?80:0);
 }
@@ -326,8 +328,10 @@ async function fetchOA(text){
   if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error(r.status===401?"Hibás OpenAI-kulcs.":(j.error&&j.error.code==="insufficient_quota")?"Az OpenAI-fiókon nincs kredit: tölts fel egyenleget a platform.openai.com Billing oldalán.":r.status===429?"OpenAI: túl sok kérés, várj egy kicsit.":"OpenAI-hiba ("+r.status+"): "+((j.error&&j.error.message)||""))}
   return URL.createObjectURL(await r.blob());
 }
+let backlog=0;
+const catchUp=()=>backlog>=3?1.35:backlog===2?1.2:1;   // behind: speak faster instead of skipping
 function playUrl(url){return new Promise(res=>{
-  player.pause();player.src=url;player.playbackRate=S.rate;
+  player.pause();player.src=url;player.playbackRate=Math.min(2,S.rate*catchUp());
   const done=()=>{URL.revokeObjectURL(url);res()};player.onended=done;player.onerror=done;
   player.play().catch(e=>{setVerr("Az iPhone letiltotta az OpenAI-hang lejátszását ("+(e.name||e)+"). Koppints a 🔊 gombra, majd próbáld újra.");done()});
 })}
@@ -340,8 +344,9 @@ function speakOA(text,append){
   if(S.interrupt&&!append){   // new line: drop the old one, play this as soon as it arrives
     oaQueue=Promise.resolve();
     urlP.then(url=>{if(my===oaToken)playUrl(url)}).catch(()=>{});
-  }else{                     // continuation or no-interrupt mode: play after the current one
-    oaQueue=oaQueue.then(()=>urlP).then(url=>playUrl(url)).catch(()=>{});
+  }else{                     // every line in order: play after the current one
+    backlog++;
+    oaQueue=oaQueue.then(()=>urlP).then(url=>playUrl(url)).catch(()=>{}).finally(()=>{backlog--});
   }
 }
 function stopVoice(){oaToken++;oaQueue=Promise.resolve();player.pause();try{speechSynthesis.cancel()}catch(e){}}
@@ -354,7 +359,7 @@ function renderHist(){
 function clearSub(){$("tr").textContent="";$("or").textContent=""}
 
 /* ---------- pipeline ---------- */
-let seq=0,shownSeq=0,translatingNow=0;
+let seq=0,translatingNow=0;
 const recent=[];   // lines already translated in the last 60 s
 function seenRecently(en){const now=Date.now();while(recent.length&&now-recent[0].t>60000)recent.shift();return recent.some(r=>sim(en,r.en)>=.8)}
 // the subtitle grew (typewriter text, or a second sentence appeared under the first): return only the new words
@@ -365,27 +370,32 @@ function extension(prev,cur){
   let same=0;for(let i=0;i<pw.length;i++)if(cn[i]===pw[i])same++;
   return same>=Math.ceil(pw.length*.8)?cw.slice(pw.length).join(" ").trim():"";
 }
+const ready=new Map();let nextDeliver=1;
+function present(j){
+  if(j.ext&&history[0]&&history[0].en===j.base){   // the line grew: show it whole, speak only the new part
+    lastHu=history[0].hu+" "+j.hu;$("tr").textContent=lastHu;$("or").textContent=j.en;
+    context.push({en:j.ext,hu:j.hu});if(context.length>8)context.shift();
+    history[0].en=j.en;history[0].hu=lastHu;renderHist();
+    if(S.speak)speak(j.hu,true);
+  }else show(j.en,j.hu);
+}
+function deliver(){while(ready.has(nextDeliver)){const j=ready.get(nextDeliver);ready.delete(nextDeliver);nextDeliver++;if(j)present(j)}}
 async function commit(en){
   if(sim(en,lastSent)>=.82)return;          // same line still on screen
-  const ext=extension(lastSent,en);
-  if(!ext&&seenRecently(en)){lastSent=en;return}   // already said a moment ago: do not repeat
-  if(ext&&seenRecently(en)){lastSent=en;return}
-  ocrHoldUntil=Date.now()+700;
-  const base=lastSent,baseHu=lastHu;lastSent=en;recent.push({en,t:Date.now()});const my=++seq;
-  if(Date.now()<backoff)return;
-  translatingNow++;setState("Fordítok…","busy");const t0=performance.now();
-  try{const hu=await translate(ext||en);trMs=performance.now()-t0;dbg("fordítás "+Math.round(trMs)+" ms"+(ext?" (csak az új rész)":""));
-    if(hu&&my>shownSeq){shownSeq=my;
-      if(ext&&base&&baseHu){   // show the whole line, but speak only the new part
-        lastHu=baseHu+" "+hu;$("tr").textContent=lastHu;$("or").textContent=en;
-        context.push({en:ext,hu});if(context.length>8)context.shift();
-        if(history[0]&&history[0].en===base){history[0].en=en;history[0].hu=lastHu}renderHist();
-        if(S.speak)speak(hu,true);
-      }else show(en,hu)}
-    msg("")}
+  if(seenRecently(en)){lastSent=en;return}   // already said a moment ago: do not repeat
+  const ext=extension(lastSent,en),base=lastSent;
+  ocrHoldUntil=Date.now()+250;
+  lastSent=en;recent.push({en,t:Date.now()});const my=++seq;
+  translatingNow++;setState("Fordítok…","busy");const t0=performance.now();let job=null;
+  try{
+    if(Date.now()<backoff)await new Promise(r=>setTimeout(r,backoff-Date.now()));
+    let hu;try{hu=await translate(ext||en)}catch(e){if(e&&e.ui&&/Túl sok/.test(e.ui)){await new Promise(r=>setTimeout(r,1500));hu=await translate(ext||en)}else throw e}
+    trMs=performance.now()-t0;dbg("fordítás "+Math.round(trMs)+" ms"+(ext?" (csak az új rész)":""));
+    if(hu)job={en,hu,ext,base};msg("")}
   catch(e){msg(e.ui||"Hálózati hiba a fordításnál.",true)}
-  finally{translatingNow--;if(running&&!translatingNow)setState(liveLabel(),"on")}
+  finally{ready.set(my,job);deliver();translatingNow--;if(running&&!translatingNow)setState(liveLabel(),"on")}
 }
+
 
 let dbgLines=[];function dbg(s){if(!S.debug)return;dbgLines.push(s);dbgLines=dbgLines.slice(-4);$("dbg").textContent=dbgLines.join("\n")}
 
@@ -404,7 +414,7 @@ async function tickOcr(v){
     if(text){lastSeen=Date.now();
       // a finished sentence goes at once; otherwise (typewriter effect, noise) wait for two agreeing reads
       const done=text.length>=8&&/[.!?…"'”]$/.test(text);
-      if(done||sim(text,prevRead)>=.9){stableText=text;commit(text)}
+      if(done||sim(text,prevRead)>=.85){stableText=text;commit(text)}
     }
     prevRead=text;checkEmpty();if(running&&!translatingNow)setState(liveLabel(),"on");
   }catch(e){dbg("OCR hiba")}finally{w.busy=false}
