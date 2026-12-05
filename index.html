@@ -101,6 +101,12 @@ li button{min-height:40px;font-size:14px}
         <option value="claude-opus-5-5">Claude Opus 5.5 (legjobb minőség, drágább)</option>
       </select>
     </label>
+    <label>Kamera
+      <select id="cam"><option value="">Automatikus (legszélesebb)</option></select>
+    </label>
+    <label id="zoomBox" hidden>Nagyítás: <span id="zoomOut"></span>
+      <input type="range" id="zoom" min="1" max="2" step="0.1" value="1">
+    </label>
     <label>Felirat színe a képen
       <select id="ink">
         <option value="light">Világos (fehér/sárga) szöveg</option>
@@ -136,7 +142,7 @@ li button{min-height:40px;font-size:14px}
 <script>
 {
 const $=id=>document.getElementById(id);
-const S={key:"",mode:"ocr",model:"claude-haiku-5-5",ink:"light",voice:"",rate:1.25,thr:175,t:62,b:98,l:5,r:95,interrupt:true,debug:false,speak:true,subonly:false};
+const S={cam:"",zoom:0,key:"",mode:"ocr",model:"claude-haiku-5-5",ink:"light",voice:"",rate:1.25,thr:175,t:62,b:98,l:5,r:95,interrupt:true,debug:false,speak:true,subonly:false};
 try{Object.assign(S,JSON.parse(localStorage.getItem("szinkron-elo")||"{}"))}catch(e){}
 const save=()=>{try{localStorage.setItem("szinkron-elo",JSON.stringify(S))}catch(e){}};
 
@@ -331,13 +337,51 @@ async function ensureWorker(){
   workers=[await mk()];
   mk().then(w=>workers.push(w)).catch(()=>{});   // second engine loads in the background
 }
+async function listCams(){
+  const all=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==="videoinput");
+  const sel=$("cam");sel.length=1;
+  all.forEach((d,i)=>{const o=document.createElement("option");o.value=d.deviceId;o.textContent=d.label||("Kamera "+(i+1));sel.append(o)});
+  sel.value=all.some(d=>d.deviceId===S.cam)?S.cam:"";
+  return all;
+}
+const isUltra=d=>/ultra|ultrasz|0[,.]5/i.test(d.label);
+const isFront=d=>/front|elüls|előlap|facetime/i.test(d.label);
+function fitBox(){
+  const v=$("vid");if(!v.videoWidth)return;
+  const ar=v.videoWidth/v.videoHeight,b=$("vf").style;
+  b.aspectRatio=String(ar);b.width="min(100%, calc(62vh * "+ar.toFixed(4)+"))";b.marginInline="auto";
+}
+async function setupZoom(){
+  const tr=stream&&stream.getVideoTracks()[0],caps=tr&&tr.getCapabilities?tr.getCapabilities():{};
+  const z=caps.zoom;$("zoomBox").hidden=!z;if(!z)return;
+  const el=$("zoom");el.min=z.min;el.max=Math.min(z.max,z.min+4);el.step=z.step||0.1;
+  const val=S.zoom&&S.zoom>=z.min&&S.zoom<=z.max?S.zoom:z.min;el.value=val;
+  $("zoomOut").textContent=(+val).toFixed(1).replace(".",",")+"×";
+  try{await tr.applyConstraints({advanced:[{zoom:+val}]})}catch(e){}
+}
+async function openCam(){
+  if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}
+  const size={width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30}};
+  stream=await navigator.mediaDevices.getUserMedia({video:S.cam?{deviceId:{exact:S.cam},...size}:{facingMode:{ideal:"environment"},...size},audio:false});
+  const cams=await listCams().catch(()=>[]);
+  if(!S.cam){   // first run: prefer the ultra wide back camera if the phone has one
+    const u=cams.find(d=>isUltra(d)&&!isFront(d)),cur=stream.getVideoTracks()[0].getSettings().deviceId;
+    if(u&&u.deviceId!==cur){stream.getTracks().forEach(t=>t.stop());
+      stream=await navigator.mediaDevices.getUserMedia({video:{deviceId:{exact:u.deviceId},...size},audio:false});$("cam").value=u.deviceId}
+  }
+  const v=$("vid");v.srcObject=stream;v.onloadedmetadata=fitBox;await v.play().catch(()=>{});fitBox();
+  await setupZoom();lastSig=null;
+}
+$("cam").addEventListener("change",async e=>{S.cam=e.target.value;S.zoom=0;save();if(running){try{await openCam()}catch(err){msg("Ez a kamera nem indult el: "+(err.message||err),true)}}});
+$("zoom").addEventListener("input",async e=>{S.zoom=+e.target.value;save();$("zoomOut").textContent=S.zoom.toFixed(1).replace(".",",")+"×";
+  const tr=stream&&stream.getVideoTracks()[0];try{tr&&await tr.applyConstraints({advanced:[{zoom:S.zoom}]})}catch(err){}});
+window.addEventListener("resize",fitBox);
 async function start(){
   if(!S.key){$("setBox").open=true;$("key").focus();msg("Előbb add meg az API-kulcsot.",true);return}
   try{
     // speech must be unlocked from a tap on iOS
     if("speechSynthesis" in window){const u=new SpeechSynthesisUtterance("Szia");u.lang="hu-HU";u.volume=.01;speechSynthesis.speak(u)}
-    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30}},audio:false});
-    const v=$("vid");v.srcObject=stream;await v.play().catch(()=>{});$("empty").hidden=true;
+    await openCam();$("empty").hidden=true;
     await ensureWorker();
     try{wake=await navigator.wakeLock?.request("screen")}catch(e){}
     running=true;lastSig=null;prevRead="";stableText="";lastSent="";
