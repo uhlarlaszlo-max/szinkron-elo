@@ -156,7 +156,7 @@ li button{min-height:40px;font-size:14px}
     <label>Zóna alja: <span id="bOut"></span><input type="range" id="b" min="10" max="100" step="1" value="98"></label>
     <label>Zóna bal széle: <span id="lOut"></span><input type="range" id="l" min="0" max="45" step="1" value="5"></label>
     <label>Zóna jobb széle: <span id="rOut"></span><input type="range" id="r" min="55" max="100" step="1" value="95"></label>
-    <label class="chk full"><input type="checkbox" id="interrupt" checked> Valós idő: mindig a legfrissebb mondat szól (a lemaradt sorok csak kiírva jelennek meg). Kikapcsolva minden sor elhangzik, de a hang lemaradhat.</label>
+    <label class="chk full"><input type="checkbox" id="interrupt" checked> Valós idő: mindig a legfrissebb mondat szól, a lemaradt sorok kimaradnak. Kikapcsolva (alapból) minden felirat sorban, végig elhangzik, akkor is, ha a hang lemarad.</label>
     <label class="chk full"><input type="checkbox" id="debug"> Felismert nyers szöveg mutatása a kamerán</label>
   </div>
 </details>
@@ -192,6 +192,7 @@ rng("rate",v=>v.toFixed(2).replace(".",",")+"×");rng("thr",v=>String(v));
 for(const k of ["key","mode","model","ink","tts","oaKey","oaVoice"]){$(k).value=S[k];$(k).addEventListener("change",e=>{S[k]=e.target.value.trim();save();if(k==="mode"){lastSig=null}if(k==="tts"||k==="oaKey"){stopVoice();unlockAudio()}})}
 if(!S.mig8){S.interrupt=false;S.mig8=1;save()}
 if(!S.mig10){S.interrupt=true;S.mig10=1;save()}
+if(!S.mig14){S.interrupt=false;S.mig14=1;save()}   // every line is read out in full, in order
 if(!S.mig9){if(S.ink==="light")S.ink="gta";S.mig9=1;save()}
 for(const k of ["interrupt","debug"]){$(k).checked=S[k];$(k).addEventListener("change",e=>{S[k]=e.target.checked;save();$("dbg").hidden=!S.debug})}
 $("dbg").hidden=!S.debug;zoneUi();
@@ -346,7 +347,7 @@ const phoneQ=[];let phoneU=null,phoneT=0,phoneDur=0;
 function speakPhone(text,append){
   if(!("speechSynthesis" in window)){msg("Ez a böngésző nem tud hangot lejátszani.",true);return}
   if(append&&phoneQ.length)phoneQ[phoneQ.length-1].t+=" "+sayable(text);else phoneQ.push({t:sayable(text),tries:0});
-  while(phoneQ.length>2)phoneQ.splice(phoneQ[0].cont&&phoneQ.length>2?1:0,1);
+  while(S.interrupt&&phoneQ.length>2)phoneQ.splice(phoneQ[0].cont&&phoneQ.length>2?1:0,1);
   backlog=phoneQ.length+(phoneU?1:0);pumpPhone();
 }
 function rest(u){   // the unspoken part of a cut-off utterance, or "" when it was (nearly) finished
@@ -418,7 +419,7 @@ function playUrl(url){return new Promise(res=>{
 })}
 function speakOA(text,append){
   ensureCtx();
-  if(actx&&playHead-actx.currentTime>30)cutAudio();   // stale schedule after an interruption
+  if(S.interrupt&&actx&&playHead-actx.currentTime>30)cutAudio();   // stale schedule after an interruption
   const streaming=!!(actx&&actx.state==="running"&&window.ReadableStream);
   if(S.interrupt&&!append){   // live: a newer line replaces whatever is waiting; a line about to finish may end first
     gen++;chain=Promise.resolve();
@@ -476,7 +477,7 @@ const started=new Map();
 function deliver(){for(;;){
   if(ready.has(nextDeliver)){const j=ready.get(nextDeliver);ready.delete(nextDeliver);started.delete(nextDeliver);nextDeliver++;if(j)present(j);continue}
   const t=started.get(nextDeliver);
-  if(nextDeliver<=seq&&t&&Date.now()-t>3000&&[...ready.keys()].some(k=>k>nextDeliver)){started.delete(nextDeliver);nextDeliver++;dbg("lassú sort átugrottam");continue}
+  if(nextDeliver<=seq&&t&&Date.now()-t>(S.interrupt?3000:9000)&&[...ready.keys()].some(k=>k>nextDeliver)){started.delete(nextDeliver);nextDeliver++;dbg("lassú sort átugrottam");continue}
   if(nextDeliver<=seq&&!t){nextDeliver++;continue}
   break}}
 async function commit(en){
