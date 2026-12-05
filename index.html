@@ -92,6 +92,8 @@ li button{min-height:40px;font-size:14px}
   <button id="fsBtn" type="button">⛶ Teljes</button>
 </div>
 <p class="msg" id="msg"></p>
+<p class="msg err" id="verr" hidden></p>
+<p class="msg" id="diag" hidden></p>
 
 <details id="setBox">
   <summary>Beállítások</summary>
@@ -327,12 +329,13 @@ async function fetchOA(text){
 function playUrl(url){return new Promise(res=>{
   player.pause();player.src=url;player.playbackRate=S.rate;
   const done=()=>{URL.revokeObjectURL(url);res()};player.onended=done;player.onerror=done;
-  player.play().catch(e=>{msg("A lejátszást a telefon letiltotta. Koppints a 🔊 gombra.",true);done()});
+  player.play().catch(e=>{setVerr("Az iPhone letiltotta az OpenAI-hang lejátszását ("+(e.name||e)+"). Koppints a 🔊 gombra, majd próbáld újra.");done()});
 })}
+function setVerr(t){$("verr").textContent=t;$("verr").hidden=!t}
 function speakOA(text,append){
   const my=++oaToken,t0=performance.now(),urlP=fetchOA(text);
-  urlP.then(()=>{ttsMs=performance.now()-t0}).catch(e=>{
-    msg((e instanceof TypeError?"Nem sikerült elérni az OpenAI-t ("+e.message+").":e.message)+" Addig a telefon hangja szól.",true);
+  urlP.then(()=>{ttsMs=performance.now()-t0;setVerr("")}).catch(e=>{
+    setVerr("OpenAI-hang hiba ("+new Date().toLocaleTimeString("hu-HU")+"): "+(e instanceof TypeError?"a böngésző nem érte el az OpenAI-t ("+e.message+")":e.message)+" A telefon hangja szól helyette.");
     if(my===oaToken)speakPhone(text,append)});
   if(S.interrupt&&!append){   // new line: drop the old one, play this as soon as it arrives
     oaQueue=Promise.resolve();
@@ -367,6 +370,7 @@ async function commit(en){
   const ext=extension(lastSent,en);
   if(!ext&&seenRecently(en)){lastSent=en;return}   // already said a moment ago: do not repeat
   if(ext&&seenRecently(en)){lastSent=en;return}
+  ocrHoldUntil=Date.now()+700;
   const base=lastSent,baseHu=lastHu;lastSent=en;recent.push({en,t:Date.now()});const my=++seq;
   if(Date.now()<backoff)return;
   translatingNow++;setState("Fordítok…","busy");const t0=performance.now();
@@ -387,6 +391,7 @@ let dbgLines=[];function dbg(s){if(!S.debug)return;dbgLines.push(s);dbgLines=dbg
 
 let workers=[],readSeq=0,doneSeq=0;
 async function tickOcr(v){
+  if(Date.now()<ocrHoldUntil)return;
   const w=workers.find(w=>!w.busy);if(!w)return;
   const sig=grab(v,true);
   if(diff(sig,lastSig)<2.5&&prevRead===stableText){if(stableText)lastSeen=Date.now();checkEmpty();return}  // nothing changed: line still on screen
@@ -416,8 +421,27 @@ async function tickVision(v){
 }
 function checkEmpty(){if(lastSeen&&Date.now()-lastSeen>3500){clearSub();lastSent="";lastSeen=0}}
 
+let lastCT=-1,lastCTt=0,stallStart=0,stallWhy="",reopening=false,stalls=0,ocrHoldUntil=0;
+const speakingNow=()=>("speechSynthesis" in window&&speechSynthesis.speaking)||!player.paused;
+function diag(t){$("diag").textContent=t;$("diag").hidden=!t;dbg(t)}
+function watchdog(v){
+  const now=performance.now();
+  if(v.currentTime!==lastCT){
+    if(stallStart){stalls++;diag("Kamerakép megállt "+((now-stallStart)/1000).toFixed(1).replace(".",",")+" mp-re"+(stallWhy||"")+" ("+stalls+". alkalom)");stallStart=0}
+    lastCT=v.currentTime;lastCTt=now;return}
+  if(!stallStart&&lastCTt&&now-lastCTt>700){
+    stallStart=lastCTt;
+    stallWhy=[speakingNow()&&"beszéd közben",workers.some(w=>w.busy)&&"felismerés közben",translatingNow&&"fordítás közben"].filter(Boolean).join(", ");
+    if(stallWhy)stallWhy=", "+stallWhy;
+    if(v.paused)v.play().catch(()=>{});
+  }
+  if(stallStart&&now-stallStart>2500&&!reopening){   // still frozen: reopen the camera
+    reopening=true;dbg("kamera újraindítása");
+    openCam().catch(()=>{}).finally(()=>{reopening=false;lastCTt=performance.now()});
+  }
+}
 function loop(){
-  if(!running)return;const v=$("vid");
+  if(!running)return;const v=$("vid");watchdog(v);
   if(v.videoWidth)(S.mode==="vision"?tickVision(v):tickOcr(v));
   loopT=setTimeout(loop,S.mode==="vision"?700:180);
 }
@@ -463,6 +487,11 @@ async function openCam(){
     if(u&&u.deviceId!==cur){stream.getTracks().forEach(t=>t.stop());
       stream=await navigator.mediaDevices.getUserMedia({video:{deviceId:{exact:u.deviceId},...size},audio:false});$("cam").value=u.deviceId}
   }
+  const trk=stream.getVideoTracks()[0];
+  trk.onmute=()=>dbg("kamera jel szünetel"+(speakingNow()?" (beszéd közben)":""));
+  trk.onunmute=()=>{dbg("kamera jel vissza");$("vid").play().catch(()=>{})};
+  trk.onended=()=>{if(running&&!reopening){diag("A kamera leállt, újraindítom.");reopening=true;openCam().catch(()=>{}).finally(()=>{reopening=false})}};
+  lastCT=-1;lastCTt=0;stallStart=0;
   const v=$("vid");v.srcObject=stream;v.onloadedmetadata=fitBox;v.onresize=onRotate;await v.play().catch(()=>{});fitBox();
   await setupZoom();lastSig=null;
 }
