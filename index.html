@@ -333,19 +333,27 @@ function speak(text,append){
   if(useOA())return speakOA(text,append);
   speakPhone(text,append);
 }
+// phone voice: a started sentence is always finished (cancelling made iOS fade out mid-line);
+// newer lines wait, at most two, the oldest waiting one is dropped, and the pace picks up while lines wait
+const phoneQ=[];let phoneU=null,phoneT=0;
 function speakPhone(text,append){
   if(!("speechSynthesis" in window)){msg("Ez a böngésző nem tud hangot lejátszani.",true);return}
-  clearTimeout(speakTimer);
-  const cut=S.interrupt&&!append;
-  if(cut&&(speechSynthesis.speaking||speechSynthesis.pending)){speechSynthesis.cancel();backlog=0}
-  speakTimer=setTimeout(()=>{
-    try{speechSynthesis.resume()}catch(e){}
-    const u=new SpeechSynthesisUtterance(sayable(text));u.lang="hu-HU";u.volume=1;
-    backlog++;u.rate=Math.min(2,S.rate*catchUp());u.onend=()=>{backlog=Math.max(0,backlog-1)};
-    const v=bestVoice();if(v)u.voice=v;
-    u.onerror=e=>{backlog=Math.max(0,backlog-1);if(e.error!=="interrupted"&&e.error!=="canceled")msg("A hangkimenet hibát jelzett: "+e.error,true)};
-    speechSynthesis.speak(u);
-  },cut?80:0);
+  if(append&&phoneQ.length)phoneQ[phoneQ.length-1]+=" "+text;else phoneQ.push(text);
+  while(phoneQ.length>2)phoneQ.shift();
+  backlog=phoneQ.length+(phoneU?1:0);pumpPhone();
+}
+function pumpPhone(){
+  if(phoneU){   // iOS sometimes never reports the end: free the slot when nothing is audible any more
+    if(speechSynthesis.speaking||Date.now()-phoneT<1500)return;phoneU=null}
+  const text=phoneQ.shift();backlog=phoneQ.length;if(!text)return;
+  try{speechSynthesis.resume()}catch(e){}
+  const u=new SpeechSynthesisUtterance(sayable(text));u.lang="hu-HU";u.volume=1;
+  u.rate=Math.min(2,S.rate*(phoneQ.length?1.15:1));
+  const v=bestVoice();if(v)u.voice=v;
+  const next=()=>{if(phoneU===u){phoneU=null;backlog=phoneQ.length;setTimeout(pumpPhone,30)}};
+  u.onend=next;
+  u.onerror=e=>{next();if(e.error!=="interrupted"&&e.error!=="canceled")msg("A hangkimenet hibát jelzett: "+e.error,true)};
+  phoneU=u;phoneT=Date.now();speechSynthesis.speak(u);
 }
 const OA_INSTR="Természetes, élő magyar kiejtéssel beszélj, mint egy profi szinkronszínész egy GTA-játékban: laza, utcai, magabiztos hangon, pörgős tempóban, szünetek nélkül. Kövesd a mondat érzelmét, ne légy monoton. Soha ne betűzz: minden szót és nevet egyben, folyamatosan ejts ki, a csupa nagybetűs szavakat is.";
 async function oaRequest(text,fmt){
@@ -406,7 +414,7 @@ function speakOA(text,append){
     else{const url=URL.createObjectURL(await r.blob());ttsMs=performance.now()-t0;if(my===gen)await playUrl(url)}
   }).catch(()=>{}).finally(()=>{backlog=Math.max(0,backlog-1)});
 }
-function stopVoice(){gen++;chain=Promise.resolve();cutAudio();try{speechSynthesis.cancel()}catch(e){}}
+function stopVoice(){gen++;chain=Promise.resolve();cutAudio();phoneQ.length=0;phoneU=null;try{speechSynthesis.cancel()}catch(e){}}
 function renderHist(){
   const ol=$("hist");ol.textContent="";$("histEmpty").hidden=history.length>0;
   for(const h of history){const li=document.createElement("li"),tm=document.createElement("time"),d=document.createElement("div"),b=document.createElement("button");
@@ -527,14 +535,15 @@ function watchdog(v){
     if(stallWhy)stallWhy=", "+stallWhy;
     if(v.paused)v.play().catch(()=>{});
   }
-  if(stallStart&&now-stallStart>2500&&!reopening){   // still frozen: reopen the camera
+  // reopening the camera resets the iPhone audio session and silences speech: wait for the sentence to end
+  if(stallStart&&now-stallStart>(speakingNow()?10000:2500)&&!reopening){   // still frozen: reopen the camera
     reopening=true;dbg("kamera újraindítása");
     openCam().catch(()=>{}).finally(()=>{reopening=false;lastCTt=performance.now()});
   }
 }
 function loop(){
   if(!running)return;const v=$("vid");
-  try{watchdog(v);deliver();if(v.videoWidth)(S.mode==="vision"?tickVision(v):tickOcr(v)).catch(e=>dbg("hiba: "+(e&&e.message||e)))}catch(e){dbg("hiba: "+(e&&e.message||e))}
+  try{watchdog(v);deliver();if(phoneQ.length)pumpPhone();if(v.videoWidth)(S.mode==="vision"?tickVision(v):tickOcr(v)).catch(e=>dbg("hiba: "+(e&&e.message||e)))}catch(e){dbg("hiba: "+(e&&e.message||e))}
   loopT=setTimeout(loop,S.mode==="vision"?700:180);
 }
 
