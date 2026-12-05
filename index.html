@@ -109,7 +109,7 @@ li button{min-height:40px;font-size:14px}
       </select>
     </label>
     <label>Magyar hang
-      <select id="voice"><option value="">Alapértelmezett</option></select>
+      <select id="voice"><option value="">Legjobb elérhető</option></select>
     </label>
     <label>Beszéd tempója: <span id="rateOut"></span>
       <input type="range" id="rate" min="0.8" max="1.8" step="0.05" value="1.25">
@@ -160,17 +160,21 @@ $("dbg").hidden=!S.debug;zoneUi();
 if(!S.key)$("setBox").open=true;
 
 function voiceUi(){$("voiceBtn").setAttribute("aria-pressed",String(S.speak));$("voiceBtn").textContent=S.speak?"🔊 Hang":"🔇 Néma"}
-voiceUi();$("voiceBtn").addEventListener("click",()=>{S.speak=!S.speak;save();voiceUi();if(!S.speak)speechSynthesis.cancel();else{const v=voices.find(v=>v.name===S.voice)||voices[0];msg(v?"Magyar hang: "+v.name:"Nincs magyar hang a telefonon, az alapértelmezett szól.");speak("Ez egy hangteszt.")}});
+voiceUi();$("voiceBtn").addEventListener("click",()=>{S.speak=!S.speak;save();voiceUi();if(!S.speak)speechSynthesis.cancel();else{const v=bestVoice();msg(!v?"Nincs magyar hang a telefonon, az alapértelmezett szól.":"Magyar hang: "+vLabel(v)+" ("+voices.length+" magyar hang elérhető)"+(vq(v)<2?". A böngésző nem adja oda a prémium/továbbfejlesztett hangot.":""));speak("Ez egy hangteszt.")}});
 function viewUi(){$("app").classList.toggle("subonly",S.subonly);$("viewBtn").setAttribute("aria-pressed",String(S.subonly));$("viewBtn").textContent=S.subonly?"Kamera":"Csak felirat"}
 viewUi();$("viewBtn").addEventListener("click",()=>{S.subonly=!S.subonly;save();viewUi()});
 $("fsBtn").addEventListener("click",()=>{const d=document;(d.fullscreenElement?d.exitFullscreen():d.documentElement.requestFullscreen?.())?.catch?.(()=>{})});
 
 let voices=[];
+const vid=v=>v.voiceURI||v.name;
+function vq(v){const t=((v.voiceURI||"")+" "+v.name).toLowerCase();return /premium|prémium/.test(t)?3:/enhanced|továbbfejlesztett|siri/.test(t)?2:/compact/.test(t)?0:1}
+const vLabel=v=>v.name+["  (alap)","","  (továbbfejlesztett)","  (prémium)"][vq(v)].trim().replace(/^/," ").replace(/^ $/,"");
+function bestVoice(){return voices.find(v=>vid(v)===S.voice)||voices[0]}
 function loadVoices(){
-  voices=("speechSynthesis" in window?speechSynthesis.getVoices():[]).filter(v=>/^hu/i.test(v.lang));
+  voices=("speechSynthesis" in window?speechSynthesis.getVoices():[]).filter(v=>/^hu/i.test(v.lang)).sort((a,b)=>vq(b)-vq(a));
   const sel=$("voice");sel.length=1;
-  voices.forEach(v=>{const o=document.createElement("option");o.value=v.name;o.textContent=v.name;sel.append(o)});
-  sel.value=voices.some(v=>v.name===S.voice)?S.voice:"";
+  voices.forEach(v=>{const o=document.createElement("option");o.value=vid(v);o.textContent=vLabel(v);sel.append(o)});
+  sel.value=voices.some(v=>vid(v)===S.voice)?S.voice:"";
 }
 if("speechSynthesis" in window){loadVoices();speechSynthesis.addEventListener?.("voiceschanged",loadVoices)}
 $("voice").addEventListener("change",e=>{S.voice=e.target.value;save()});
@@ -245,7 +249,8 @@ function show(en,hu,speaker){
   history.unshift({t:new Date().toLocaleTimeString("hu-HU"),en,hu:(speaker?speaker+": ":"")+hu});history=history.slice(0,50);renderHist();
   if(S.speak)speak(hu);
 }
-let speakTimer=null;
+let speakTimer=null,ocrMs=0,trMs=0;
+const liveLabel=()=>"Élő"+(ocrMs?" · OCR "+(ocrMs/1000).toFixed(1).replace(".",",")+" s":"")+(trMs?" · ford. "+(trMs/1000).toFixed(1).replace(".",",")+" s":"");
 function speak(text){
   if(!("speechSynthesis" in window)){msg("Ez a böngésző nem tud hangot lejátszani.",true);return}
   clearTimeout(speakTimer);
@@ -253,7 +258,7 @@ function speak(text){
   speakTimer=setTimeout(()=>{
     try{speechSynthesis.resume()}catch(e){}
     const u=new SpeechSynthesisUtterance(text);u.lang="hu-HU";u.rate=S.rate;u.volume=1;
-    const v=voices.find(v=>v.name===S.voice)||voices[0];if(v)u.voice=v;
+    const v=bestVoice();if(v)u.voice=v;
     u.onerror=e=>{if(e.error!=="interrupted"&&e.error!=="canceled")msg("A hangkimenet hibát jelzett: "+e.error,true)};
     speechSynthesis.speak(u);
   },S.interrupt?80:0);
@@ -267,33 +272,37 @@ function renderHist(){
 function clearSub(){$("tr").textContent="";$("or").textContent=""}
 
 /* ---------- pipeline ---------- */
-let seq=0,shownSeq=0;
+let seq=0,shownSeq=0,translatingNow=0;
 async function commit(en){
   if(sim(en,lastSent)>=.82)return;          // same line still on screen
   lastSent=en;const my=++seq;
   if(Date.now()<backoff)return;
-  setState("Fordítok…","busy");const t0=performance.now();
-  try{const hu=await translate(en);dbg("fordítás "+Math.round(performance.now()-t0)+" ms");
+  translatingNow++;setState("Fordítok…","busy");const t0=performance.now();
+  try{const hu=await translate(en);trMs=performance.now()-t0;dbg("fordítás "+Math.round(trMs)+" ms");
     if(hu&&my>shownSeq){shownSeq=my;show(en,hu)}msg("")}
   catch(e){msg(e.ui||"Hálózati hiba a fordításnál.",true)}
-  finally{if(running)setState("Élő","on")}
+  finally{translatingNow--;if(running&&!translatingNow)setState(liveLabel(),"on")}
 }
 let dbgLines=[];function dbg(s){if(!S.debug)return;dbgLines.push(s);dbgLines=dbgLines.slice(-4);$("dbg").textContent=dbgLines.join("\n")}
 
+let workers=[],readSeq=0,doneSeq=0;
 async function tickOcr(v){
-  if(ocrBusy||!worker)return;
+  const w=workers.find(w=>!w.busy);if(!w)return;
   const sig=grab(v,true);
-  if(diff(sig,lastSig)<2.5&&prevRead===stableText){checkEmpty();return}  // nothing changed
-  lastSig=sig;ocrBusy=true;const t0=performance.now();
+  if(diff(sig,lastSig)<2.5&&prevRead===stableText){if(stableText)lastSeen=Date.now();checkEmpty();return}  // nothing changed: line still on screen
+  lastSig=sig;w.busy=true;const my=++readSeq,t0=performance.now();
+  w.cv.width=crop.width;w.cv.height=crop.height;w.cv.getContext("2d").drawImage(crop,0,0);
   try{
-    const {data}=await worker.recognize(crop);
-    const text=cleanOcr(data);dbg("OCR "+Math.round(performance.now()-t0)+" ms: "+(text||"—"));
+    const {data}=await w.t.recognize(w.cv);
+    if(my<doneSeq)return;doneSeq=my;
+    const text=cleanOcr(data);ocrMs=performance.now()-t0;dbg("OCR "+Math.round(ocrMs)+" ms: "+(text||"—"));
     if(text){lastSeen=Date.now();
-      // typewriter effect / noise: wait until two reads agree
-      if(sim(text,prevRead)>=.9){stableText=text;commit(text)}
+      // a finished sentence goes at once; otherwise (typewriter effect, noise) wait for two agreeing reads
+      const done=text.length>=8&&/[.!?…"'”]$/.test(text);
+      if(done||sim(text,prevRead)>=.9){stableText=text;commit(text)}
     }
-    prevRead=text;checkEmpty();
-  }catch(e){dbg("OCR hiba")}finally{ocrBusy=false}
+    prevRead=text;checkEmpty();if(running&&!translatingNow)setState(liveLabel(),"on");
+  }catch(e){dbg("OCR hiba")}finally{w.busy=false}
 }
 async function tickVision(v){
   if(visionBusy||Date.now()<backoff)return;
@@ -303,7 +312,7 @@ async function tickVision(v){
     dbg("Claude "+Math.round(performance.now()-t0)+" ms: "+(j&&j.en||"—"));
     if(j&&j.found&&j.hu){lastSeen=Date.now();if(sim(j.en,lastSent)<.82){lastSent=j.en;show(j.en,j.hu,j.speaker)}}
     msg("")}
-  catch(e){msg(e.ui||"Hálózati hiba.",true)}finally{visionBusy=false;if(running)setState("Élő","on")}
+  catch(e){msg(e.ui||"Hálózati hiba.",true)}finally{visionBusy=false;if(running)setState(liveLabel(),"on")}
 }
 function checkEmpty(){if(lastSeen&&Date.now()-lastSeen>3500){clearSub();lastSent="";lastSeen=0}}
 
@@ -314,11 +323,13 @@ function loop(){
 }
 
 async function ensureWorker(){
-  if(worker||S.mode!=="ocr")return;
+  if(workers.length||S.mode!=="ocr")return;
   if(!window.Tesseract)throw{ui:"Az OCR-motor nem töltődött be."};
   msg("OCR-motor betöltése… (első alkalommal ~10 mp)");
-  worker=await Tesseract.createWorker("eng",1,{workerPath:new URL("vendor/worker.min.js",location.href).href,corePath:new URL("vendor/",location.href).href,langPath:new URL("vendor/lang",location.href).href});
-  await worker.setParameters({tessedit_pageseg_mode:"6",preserve_interword_spaces:"1"});
+  const opt={workerPath:new URL("vendor/worker.min.js",location.href).href,corePath:new URL("vendor/",location.href).href,langPath:new URL("vendor/lang",location.href).href};
+  const mk=async()=>{const t=await Tesseract.createWorker("eng",1,opt);await t.setParameters({tessedit_pageseg_mode:"6",preserve_interword_spaces:"1"});return{t,busy:false,cv:document.createElement("canvas")}};
+  workers=[await mk()];
+  mk().then(w=>workers.push(w)).catch(()=>{});   // second engine loads in the background
 }
 async function start(){
   if(!S.key){$("setBox").open=true;$("key").focus();msg("Előbb add meg az API-kulcsot.",true);return}
@@ -330,7 +341,7 @@ async function start(){
     await ensureWorker();
     try{wake=await navigator.wakeLock?.request("screen")}catch(e){}
     running=true;lastSig=null;prevRead="";stableText="";lastSent="";
-    $("go").textContent="■ Leállítás";$("go").classList.add("stop");setState("Élő","on");msg("Figyelem a feliratot…");loop();
+    $("go").textContent="■ Leállítás";$("go").classList.add("stop");setState(liveLabel(),"on");msg("Figyelem a feliratot…");loop();
   }catch(e){msg(e.ui||(e&&e.name==="NotAllowedError"?"A kamera-engedélyt megtagadták. Engedélyezd a böngésző beállításaiban.":"Nem sikerült elindítani a kamerát: "+(e&&e.message||e)),true);stop()}
 }
 function stop(){
