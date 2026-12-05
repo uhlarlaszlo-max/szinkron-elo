@@ -189,7 +189,7 @@ function rng(id,f){const el=$(id),o=$(id+"Out");el.value=S[id];const sh=()=>o.te
   el.addEventListener("input",()=>{S[id]=+el.value;if(id==="t"&&S.t>S.b-8)S.t=S.b-8;if(id==="b"&&S.b<S.t+8)S.b=S.t+8;sh();zoneUi();save()})}
 ["t","b","l","r"].forEach(k=>rng(k,v=>v+"%"));
 rng("rate",v=>v.toFixed(2).replace(".",",")+"×");rng("thr",v=>String(v));
-for(const k of ["key","mode","model","ink","tts","oaKey","oaVoice"]){$(k).value=S[k];$(k).addEventListener("change",e=>{S[k]=e.target.value.trim();save();if(k==="mode"){lastSig=null}})}
+for(const k of ["key","mode","model","ink","tts","oaKey","oaVoice"]){$(k).value=S[k];$(k).addEventListener("change",e=>{S[k]=e.target.value.trim();save();if(k==="mode"){lastSig=null}if(k==="tts"||k==="oaKey"){stopVoice();unlockAudio()}})}
 if(!S.mig8){S.interrupt=false;S.mig8=1;save()}
 if(!S.mig10){S.interrupt=true;S.mig10=1;save()}
 if(!S.mig9){if(S.ink==="light")S.ink="gta";S.mig9=1;save()}
@@ -319,9 +319,14 @@ function silentWav(){const n=800,buf=new ArrayBuffer(44+n),d=new DataView(buf),w
 function ensureCtx(){try{if(!actx)actx=new(window.AudioContext||window.webkitAudioContext)();if(actx.state!=="running")actx.resume().catch(()=>{})}catch(e){actx=null}}
 function unlockAudio(){   // iOS: audio must first start from a tap
   try{if(navigator.audioSession)navigator.audioSession.type="playback"}catch(e){}
-  ensureCtx();
-  if(actx){const b=actx.createBuffer(1,240,24000),src=actx.createBufferSource();src.buffer=b;src.connect(actx.destination);src.start()}
-  if(keep.paused){keep.src=keep.src||silentWav();keep.volume=.01;keep.play().catch(()=>{})}
+  if(useOA()){
+    ensureCtx();
+    if(actx){const b=actx.createBuffer(1,240,24000),src=actx.createBufferSource();src.buffer=b;src.connect(actx.destination);src.start()}
+    if(keep.paused){keep.src=keep.src||silentWav();keep.volume=.01;keep.play().catch(()=>{})}
+  }else{   // phone voice: the looping silent track and Web Audio steal the iPhone audio session and cut speech off after a word or two
+    if(!keep.paused)keep.pause();
+    if(actx&&actx.state==="running")actx.suspend().catch(()=>{});
+  }
   if(unlocked)return;unlocked=true;player.src=silentWav();player.play().catch(()=>{unlocked=false});
   if("speechSynthesis" in window){const u=new SpeechSynthesisUtterance("Szia");u.lang="hu-HU";u.volume=.01;speechSynthesis.speak(u)}
 }
@@ -335,7 +340,7 @@ function speak(text,append){
 }
 // phone voice: a started sentence is always finished (cancelling made iOS fade out mid-line);
 // newer lines wait, at most two, the oldest waiting one is dropped, and the pace picks up while lines wait
-const phoneQ=[];let phoneU=null,phoneT=0;
+const phoneQ=[];let phoneU=null,phoneT=0,phoneDur=0;
 function speakPhone(text,append){
   if(!("speechSynthesis" in window)){msg("Ez a böngésző nem tud hangot lejátszani.",true);return}
   if(append&&phoneQ.length)phoneQ[phoneQ.length-1]+=" "+text;else phoneQ.push(text);
@@ -343,17 +348,21 @@ function speakPhone(text,append){
   backlog=phoneQ.length+(phoneU?1:0);pumpPhone();
 }
 function pumpPhone(){
-  if(phoneU){   // iOS sometimes never reports the end: free the slot when nothing is audible any more
-    if(speechSynthesis.speaking||Date.now()-phoneT<1500)return;phoneU=null}
+  if(phoneU){   // iOS sometimes never reports the end, or stays "speaking" forever after an interruption
+    const el=Date.now()-phoneT;
+    if(el<1500||(speechSynthesis.speaking&&el<phoneDur)){if(speechSynthesis.paused)try{speechSynthesis.resume()}catch(e){};return}
+    phoneU=null;
+    if(speechSynthesis.speaking||speechSynthesis.pending){dbg("beszéd elakadt, újraindítom");try{speechSynthesis.cancel()}catch(e){};setTimeout(pumpPhone,150);return}
+  }
   const text=phoneQ.shift();backlog=phoneQ.length;if(!text)return;
   try{speechSynthesis.resume()}catch(e){}
   const u=new SpeechSynthesisUtterance(sayable(text));u.lang="hu-HU";u.volume=1;
-  u.rate=Math.min(2,S.rate*(phoneQ.length?1.15:1));
+  u.rate=Math.min(2,S.rate*(phoneQ.length?1.15:1));phoneDur=3000+text.length*110/u.rate;
   const v=bestVoice();if(v)u.voice=v;
   const next=()=>{if(phoneU===u){phoneU=null;backlog=phoneQ.length;setTimeout(pumpPhone,30)}};
   u.onend=next;
   u.onerror=e=>{next();if(e.error!=="interrupted"&&e.error!=="canceled")msg("A hangkimenet hibát jelzett: "+e.error,true)};
-  phoneU=u;phoneT=Date.now();speechSynthesis.speak(u);
+  phoneU=u;phoneT=Date.now();speechSynthesis.speak(u);setTimeout(()=>{if(phoneU===u)pumpPhone()},phoneDur+100);
 }
 const OA_INSTR="Természetes, élő magyar kiejtéssel beszélj, mint egy profi szinkronszínész egy GTA-játékban: laza, utcai, magabiztos hangon, pörgős tempóban, szünetek nélkül. Kövesd a mondat érzelmét, ne légy monoton. Soha ne betűzz: minden szót és nevet egyben, folyamatosan ejts ki, a csupa nagybetűs szavakat is.";
 async function oaRequest(text,fmt){
@@ -543,7 +552,7 @@ function watchdog(v){
 }
 function loop(){
   if(!running)return;const v=$("vid");
-  try{watchdog(v);deliver();if(phoneQ.length)pumpPhone();if(v.videoWidth)(S.mode==="vision"?tickVision(v):tickOcr(v)).catch(e=>dbg("hiba: "+(e&&e.message||e)))}catch(e){dbg("hiba: "+(e&&e.message||e))}
+  try{watchdog(v);deliver();if(phoneQ.length||phoneU)pumpPhone();if(v.videoWidth)(S.mode==="vision"?tickVision(v):tickOcr(v)).catch(e=>dbg("hiba: "+(e&&e.message||e)))}catch(e){dbg("hiba: "+(e&&e.message||e))}
   loopT=setTimeout(loop,S.mode==="vision"?700:180);
 }
 
