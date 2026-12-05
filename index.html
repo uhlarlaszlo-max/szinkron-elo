@@ -53,6 +53,14 @@ li{background:var(--panel);border:1px solid var(--line);border-radius:12px;paddi
 li time{font-size:13px;color:var(--mute);white-space:nowrap}
 li .o{font-size:13px;color:var(--mute)}
 li button{min-height:40px;font-size:14px}
+.stage{display:grid;gap:12px;margin-bottom:0}.stage>.sub{margin-top:0}.vf{width:100%}
+@media (orientation:landscape) and (max-height:600px){
+  .wrap{max-width:none;padding-top:6px}header{margin-bottom:6px}h1{font-size:18px}h1 span{display:none}
+  .stage{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);align-items:stretch}
+  .tr{font-size:clamp(20px,3.6vh + 1.2vw,34px)}
+  .ctl{grid-template-columns:repeat(4,minmax(0,1fr))}.ctl .go{grid-column:auto}
+  .subonly .stage{grid-template-columns:minmax(0,1fr)}.subonly .sub{min-height:70vh}
+}
 @media(max-width:600px){.ctl{grid-template-columns:repeat(3,minmax(0,1fr))}.ctl .go{grid-column:1/-1}.set{grid-template-columns:minmax(0,1fr)}}
 </style>
 </head>
@@ -63,6 +71,7 @@ li button{min-height:40px;font-size:14px}
   <div class="pill" id="state" role="status">Készenlét</div>
 </header>
 
+<div class="stage">
 <div class="vf" id="vf">
   <video id="vid" playsinline muted autoplay></video>
   <div class="empty" id="empty"><div><b>Fordítsd a kamerát a tévé felé</b>Nyomd meg az Indítás gombot. A sárga keretbe kerüljön a felirat.</div></div>
@@ -73,6 +82,7 @@ li button{min-height:40px;font-size:14px}
 <div class="sub" aria-live="polite">
   <div class="tr" id="tr">A magyar felirat itt jelenik meg.</div>
   <div class="or" id="or"></div>
+</div>
 </div>
 
 <div class="ctl">
@@ -349,7 +359,7 @@ const isFront=d=>/front|elüls|előlap|facetime/i.test(d.label);
 function fitBox(){
   const v=$("vid");if(!v.videoWidth)return;
   const ar=v.videoWidth/v.videoHeight,b=$("vf").style;
-  b.aspectRatio=String(ar);b.width="min(100%, calc(62vh * "+ar.toFixed(4)+"))";b.marginInline="auto";
+  b.aspectRatio=String(ar);b.width="min(100%, calc("+(matchMedia("(orientation:landscape) and (max-height:600px)").matches?80:62)+"vh * "+ar.toFixed(4)+"))";b.marginInline="auto";
 }
 async function setupZoom(){
   const tr=stream&&stream.getVideoTracks()[0],caps=tr&&tr.getCapabilities?tr.getCapabilities():{};
@@ -369,13 +379,22 @@ async function openCam(){
     if(u&&u.deviceId!==cur){stream.getTracks().forEach(t=>t.stop());
       stream=await navigator.mediaDevices.getUserMedia({video:{deviceId:{exact:u.deviceId},...size},audio:false});$("cam").value=u.deviceId}
   }
-  const v=$("vid");v.srcObject=stream;v.onloadedmetadata=fitBox;await v.play().catch(()=>{});fitBox();
+  const v=$("vid");v.srcObject=stream;v.onloadedmetadata=fitBox;v.onresize=onRotate;await v.play().catch(()=>{});fitBox();
   await setupZoom();lastSig=null;
 }
 $("cam").addEventListener("change",async e=>{S.cam=e.target.value;S.zoom=0;save();if(running){try{await openCam()}catch(err){msg("Ez a kamera nem indult el: "+(err.message||err),true)}}});
 $("zoom").addEventListener("input",async e=>{S.zoom=+e.target.value;save();$("zoomOut").textContent=S.zoom.toFixed(1).replace(".",",")+"×";
   const tr=stream&&stream.getVideoTracks()[0];try{tr&&await tr.applyConstraints({advanced:[{zoom:S.zoom}]})}catch(err){}});
-window.addEventListener("resize",fitBox);
+let rotT=null;
+function onRotate(){   // phone turned: the camera frame and the layout change size
+  clearTimeout(rotT);rotT=setTimeout(()=>{
+    fitBox();lastSig=null;prevRead="";
+    const v=$("vid");if(running&&v.paused)v.play().catch(()=>{});
+  },250);
+}
+window.addEventListener("resize",onRotate);
+window.addEventListener("orientationchange",onRotate);
+screen.orientation?.addEventListener?.("change",onRotate);
 async function start(){
   if(!S.key){$("setBox").open=true;$("key").focus();msg("Előbb add meg az API-kulcsot.",true);return}
   try{
