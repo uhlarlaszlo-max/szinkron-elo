@@ -121,6 +121,7 @@ li button{min-height:40px;font-size:14px}
     </label>
     <label>Felirat színe a képen
       <select id="ink">
+        <option value="gta">GTA VI: fehér + rózsaszín/magenta, háttér nélkül</option>
         <option value="light">Világos (fehér/sárga) szöveg</option>
         <option value="dark">Sötét szöveg</option>
         <option value="none">Nincs szűrés</option>
@@ -170,7 +171,7 @@ li button{min-height:40px;font-size:14px}
 <script>
 {
 const $=id=>document.getElementById(id);
-const S={tts:"phone",oaKey:"",oaVoice:"coral",cam:"",zoom:0,key:"",mode:"ocr",model:"claude-haiku-5-5",ink:"light",voice:"",rate:1.25,thr:175,t:62,b:98,l:5,r:95,interrupt:false,debug:false,speak:true,subonly:false};
+const S={tts:"phone",oaKey:"",oaVoice:"coral",cam:"",zoom:0,key:"",mode:"ocr",model:"claude-haiku-5-5",ink:"gta",voice:"",rate:1.25,thr:175,t:62,b:98,l:5,r:95,interrupt:false,debug:false,speak:true,subonly:false};
 try{Object.assign(S,JSON.parse(localStorage.getItem("szinkron-elo")||"{}"))}catch(e){}
 const save=()=>{try{localStorage.setItem("szinkron-elo",JSON.stringify(S))}catch(e){}};
 
@@ -190,6 +191,7 @@ function rng(id,f){const el=$(id),o=$(id+"Out");el.value=S[id];const sh=()=>o.te
 rng("rate",v=>v.toFixed(2).replace(".",",")+"×");rng("thr",v=>String(v));
 for(const k of ["key","mode","model","ink","tts","oaKey","oaVoice"]){$(k).value=S[k];$(k).addEventListener("change",e=>{S[k]=e.target.value.trim();save();if(k==="mode"){lastSig=null}})}
 if(!S.mig8){S.interrupt=false;S.mig8=1;save()}
+if(!S.mig9){if(S.ink==="light")S.ink="gta";S.mig9=1;save()}
 for(const k of ["interrupt","debug"]){$(k).checked=S[k];$(k).addEventListener("change",e=>{S[k]=e.target.checked;save();$("dbg").hidden=!S.debug})}
 $("dbg").hidden=!S.debug;zoneUi();
 if(!S.key)$("setBox").open=true;
@@ -244,7 +246,15 @@ function grab(v,forOcr){
   for(let i=0;i<1024;i++)sig[i]=d[i*4]*.3+d[i*4+1]*.59+d[i*4+2]*.11;
   if(forOcr&&S.ink!=="none"){
     const img=c.getImageData(0,0,crop.width,crop.height),p=img.data,T=S.thr;
-    for(let i=0;i<p.length;i+=4){const y=p[i]*.3+p[i+1]*.59+p[i+2]*.11;
+    if(S.ink==="gta"){
+      // GTA VI: white letters (bright, colourless) or hot pink/magenta highlights, no box behind them
+      const W=crop.width,H=crop.height,m=new Uint8Array(W*H),L=Math.max(30,Math.round(W*.04));
+      for(let k=0,i=0;k<W*H;k++,i+=4){const r=p[i],g=p[i+1],b=p[i+2],mx=Math.max(r,g,b),mn=Math.min(r,g,b);
+        m[k]=((mn>=T-10&&mx-mn<=55)||(r>=170&&r-g>=80&&b-g>=30&&b<=r+30))?1:0}
+      // letter strokes are thin: drop long horizontal runs (neon signs, sky, walls behind the text)
+      for(let y=0;y<H;y++){const row=y*W;let x=0;while(x<W){if(!m[row+x]){x++;continue}let e=x;while(e<W&&m[row+e])e++;if(e-x>L)m.fill(0,row+x,row+e);x=e}}
+      for(let k=0,i=0;k<W*H;k++,i+=4){const o=m[k]?0:255;p[i]=p[i+1]=p[i+2]=o}
+    }else for(let i=0;i<p.length;i+=4){const y=p[i]*.3+p[i+1]*.59+p[i+2]*.11;
       const on=S.ink==="light"?y>=T:y<=255-T;const o=on?0:255;p[i]=p[i+1]=p[i+2]=o}
     c.putImageData(img,0,0);
   }
@@ -266,7 +276,7 @@ async function callClaude(content,maxTokens){
   if(j.stop_reason==="refusal")return"";
   return (j.content||[]).filter(b=>b.type==="text").map(b=>b.text).join("").trim();
 }
-const SYS="You dub English video game subtitles into Hungarian for a player in real time. Translate into natural, spoken, colloquial Hungarian that sounds right when read aloud by a voice actor; keep character and place names unchanged; keep it about as short as the original. Fix obvious OCR errors silently.";
+const SYS="You dub English subtitles of Grand Theft Auto VI (a crime story set in Vice City and the state of Leonida; main characters Lucia and Jason) into Hungarian for a player in real time. Translate into natural, spoken, street-level colloquial Hungarian that sounds right when read aloud by a voice actor: keep the tone, slang, humour and swearing level of the original, do not soften or censor it. Keep character, gang, brand and place names unchanged (Vice City, Leonida, Lucia, Jason). Keep it about as short as the original. The text comes from OCR of a TV photo: fix obvious OCR errors silently.";
 async function translate(en){
   const key=norm(en);if(cache.has(key))return cache.get(key);
   const ctx=context.slice(-4).map(c=>"EN: "+c.en+"\nHU: "+c.hu).join("\n");
@@ -276,7 +286,7 @@ async function translate(en){
 async function visionRead(blob){
   const b64=await new Promise(res=>{const fr=new FileReader();fr.onload=()=>res(String(fr.result).split(",")[1]);fr.readAsDataURL(blob)});
   const txt=await callClaude([{type:"image",source:{type:"base64",media_type:"image/jpeg",data:b64}},
-    {type:"text",text:SYS+"\n\nThe image is a phone-camera crop of a TV showing the subtitle area of a game. Read the English dialogue subtitle (ignore HUD, button prompts, menus). Reply with JSON only: {\"found\":true|false,\"speaker\":\"\",\"en\":\"\",\"hu\":\"\"}"}],2000);
+    {type:"text",text:SYS+"\n\nThe image is a phone-camera crop of a TV showing the subtitle area of GTA VI. Subtitles are white letters with some words highlighted in pink/magenta, with no box behind them, over the game scene. Read the English dialogue subtitle, highlighted words included (ignore the minimap, HUD, button prompts, menus). Reply with JSON only: {\"found\":true|false,\"speaker\":\"\",\"en\":\"\",\"hu\":\"\"}"}],2000);
   const m=txt.match(/\{[\s\S]*\}/);if(!m)return null;try{return JSON.parse(m[0])}catch(e){return null}
 }
 
@@ -324,7 +334,7 @@ async function fetchOA(text){
   const r=await fetch("https://api.openai.com/v1/audio/speech",{method:"POST",
     headers:{"content-type":"application/json","authorization":"Bearer "+S.oaKey},
     body:JSON.stringify({model:"gpt-4o-mini-tts",voice:S.oaVoice,input:text,response_format:"mp3",
-      instructions:"Természetes, élő magyar kiejtéssel beszélj, mint egy profi szinkronszínész egy videojátékban. Kövesd a mondat érzelmét és tempóját, ne légy monoton."})});
+      instructions:"Természetes, élő magyar kiejtéssel beszélj, mint egy profi szinkronszínész egy GTA-játékban: laza, utcai, magabiztos hangon. Kövesd a mondat érzelmét és tempóját, ne légy monoton."})});
   if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error(r.status===401?"Hibás OpenAI-kulcs.":(j.error&&j.error.code==="insufficient_quota")?"Az OpenAI-fiókon nincs kredit: tölts fel egyenleget a platform.openai.com Billing oldalán.":r.status===429?"OpenAI: túl sok kérés, várj egy kicsit.":"OpenAI-hiba ("+r.status+"): "+((j.error&&j.error.message)||""))}
   return URL.createObjectURL(await r.blob());
 }
