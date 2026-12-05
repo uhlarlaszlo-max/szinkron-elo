@@ -341,27 +341,38 @@ function speak(text,append){
 // phone voice: a started sentence is always finished (cancelling made iOS fade out mid-line);
 // newer lines wait, at most two, the oldest waiting one is dropped, and the pace picks up while lines wait
 const phoneQ=[];let phoneU=null,phoneT=0,phoneDur=0;
+// iOS can cut an utterance off mid-sentence (audio session changes): we track the word being spoken
+// and, if the sentence ends early, carry on from that word
 function speakPhone(text,append){
   if(!("speechSynthesis" in window)){msg("Ez a böngésző nem tud hangot lejátszani.",true);return}
-  if(append&&phoneQ.length)phoneQ[phoneQ.length-1]+=" "+text;else phoneQ.push(text);
-  while(phoneQ.length>2)phoneQ.shift();
+  if(append&&phoneQ.length)phoneQ[phoneQ.length-1].t+=" "+sayable(text);else phoneQ.push({t:sayable(text),tries:0});
+  while(phoneQ.length>2)phoneQ.splice(phoneQ[0].cont&&phoneQ.length>2?1:0,1);
   backlog=phoneQ.length+(phoneU?1:0);pumpPhone();
+}
+function rest(u){   // the unspoken part of a cut-off utterance, or "" when it was (nearly) finished
+  if(!u._b)return"";const r=u.text.slice(u._pos).trim();
+  return(r.match(/[A-Za-zÀ-ž]{2,}/g)||[]).length>=2&&u._pos<u.text.length*.85?r:"";
+}
+function resumeCut(u,why){
+  const r=rest(u);sdbg("🔊 "+why+" "+((Date.now()-phoneT)/1000).toFixed(1)+" s, "+u._pos+"/"+u.text.length+(r?" → folytatom":""));
+  if(r&&u._tries<3)phoneQ.unshift({t:r,tries:u._tries+1,cont:true});
 }
 function pumpPhone(){
   if(phoneU){   // iOS sometimes never reports the end, or stays "speaking" forever after an interruption
-    const el=Date.now()-phoneT;
-    if(el<1500||(speechSynthesis.speaking&&el<phoneDur)){if(speechSynthesis.paused)try{speechSynthesis.resume()}catch(e){};return}
-    phoneU=null;
-    if(speechSynthesis.speaking||speechSynthesis.pending){dbg("beszéd elakadt, újraindítom");try{speechSynthesis.cancel()}catch(e){};setTimeout(pumpPhone,150);return}
+    const u=phoneU,el=Date.now()-phoneT,quiet=Date.now()-(u._last||phoneT);
+    if(el<1500||(speechSynthesis.speaking&&el<phoneDur&&!(u._b&&quiet>4000))){if(speechSynthesis.paused)try{speechSynthesis.resume()}catch(e){};return}
+    phoneU=null;resumeCut(u,"elakadt");
+    if(speechSynthesis.speaking||speechSynthesis.pending){try{speechSynthesis.cancel()}catch(e){};setTimeout(pumpPhone,200);return}
   }
-  const text=phoneQ.shift();backlog=phoneQ.length;if(!text)return;
-  try{speechSynthesis.resume()}catch(e){}
-  const u=new SpeechSynthesisUtterance(sayable(text));u.lang="hu-HU";u.volume=1;
-  u.rate=Math.min(2,S.rate*(phoneQ.length?1.15:1));phoneDur=3000+text.length*110/u.rate;
+  const it=phoneQ.shift();backlog=phoneQ.length;if(!it)return;
+  try{if(speechSynthesis.paused)speechSynthesis.resume()}catch(e){}
+  const u=new SpeechSynthesisUtterance(it.t);u.lang="hu-HU";u.volume=1;u._pos=0;u._b=0;u._tries=it.tries;
+  u.rate=Math.min(2,S.rate*(phoneQ.length?1.15:1));phoneDur=4000+it.t.length*150;
   const v=bestVoice();if(v)u.voice=v;
-  const next=()=>{if(phoneU===u){phoneU=null;backlog=phoneQ.length;setTimeout(pumpPhone,30)}};
-  u.onend=next;
-  u.onerror=e=>{next();if(e.error!=="interrupted"&&e.error!=="canceled")msg("A hangkimenet hibát jelzett: "+e.error,true)};
+  u.onboundary=e=>{if(e.name&&e.name!=="word")return;u._b++;u._pos=e.charIndex;u._last=Date.now()};
+  const fin=why=>{if(phoneU!==u)return;phoneU=null;resumeCut(u,why);backlog=phoneQ.length;setTimeout(pumpPhone,30)};
+  u.onend=()=>fin("vége");
+  u.onerror=e=>{fin("hiba: "+e.error);if(e.error!=="interrupted"&&e.error!=="canceled")msg("A hangkimenet hibát jelzett: "+e.error,true)};
   phoneU=u;phoneT=Date.now();speechSynthesis.speak(u);setTimeout(()=>{if(phoneU===u)pumpPhone()},phoneDur+100);
 }
 const OA_INSTR="Természetes, élő magyar kiejtéssel beszélj, mint egy profi szinkronszínész egy GTA-játékban: laza, utcai, magabiztos hangon, pörgős tempóban, szünetek nélkül. Kövesd a mondat érzelmét, ne légy monoton. Soha ne betűzz: minden szót és nevet egyben, folyamatosan ejts ki, a csupa nagybetűs szavakat is.";
@@ -491,6 +502,7 @@ async function commit(en){
 }
 
 
+const slog=[];function sdbg(t){slog.push(t);slog.splice(0,slog.length-8);dbg(t)}
 let dbgLines=[];function dbg(s){if(!S.debug)return;dbgLines.push(s);dbgLines=dbgLines.slice(-4);$("dbg").textContent=dbgLines.join("\n")}
 
 let workers=[],readSeq=0,doneSeq=0;
@@ -536,7 +548,7 @@ function diag(t){$("diag").textContent=t;$("diag").hidden=!t;dbg(t)}
 function watchdog(v){
   const now=performance.now();
   if(v.currentTime!==lastCT){
-    if(stallStart){stalls++;diag("Kamerakép megállt "+((now-stallStart)/1000).toFixed(1).replace(".",",")+" mp-re"+(stallWhy||"")+" ("+stalls+". alkalom)");stallStart=0}
+    if(stallStart){stalls++;sdbg("📷 megállt "+((now-stallStart)/1000).toFixed(1)+" s");diag("Kamerakép megállt "+((now-stallStart)/1000).toFixed(1).replace(".",",")+" mp-re"+(stallWhy||"")+" ("+stalls+". alkalom)");stallStart=0}
     lastCT=v.currentTime;lastCTt=now;return}
   if(!stallStart&&lastCTt&&now-lastCTt>700){
     stallStart=lastCTt;
@@ -599,8 +611,8 @@ async function openCam(){
       stream=await navigator.mediaDevices.getUserMedia({video:{deviceId:{exact:u.deviceId},...size},audio:false});$("cam").value=u.deviceId}
   }
   const trk=stream.getVideoTracks()[0];
-  trk.onmute=()=>dbg("kamera jel szünetel"+(speakingNow()?" (beszéd közben)":""));
-  trk.onunmute=()=>{dbg("kamera jel vissza");$("vid").play().catch(()=>{})};
+  trk.onmute=()=>sdbg("📷 kamera jel szünetel"+(speakingNow()?" (beszéd közben)":""));
+  trk.onunmute=()=>{sdbg("📷 kamera jel vissza");$("vid").play().catch(()=>{})};
   trk.onended=()=>{if(running&&!reopening){diag("A kamera leállt, újraindítom.");reopening=true;openCam().catch(()=>{}).finally(()=>{reopening=false})}};
   lastCT=-1;lastCTt=0;stallStart=0;
   const v=$("vid");v.srcObject=stream;v.onloadedmetadata=fitBox;v.onresize=onRotate;await v.play().catch(()=>{});fitBox();
