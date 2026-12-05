@@ -296,11 +296,23 @@ function cleanHu(en,txt){
   if((hu.match(/[A-Za-zÀ-ž]{2,}/g)||[]).length<1)return "";   // nothing speakable
   return hu;
 }
+const EN_W=new Set("the you your you're i i'm it it's is are was were and to of that this what don't do does not with for we my me just have get got be on in at all can will there they he she his her our so but if know want".split(" "));
+function looksEnglish(hu,en){
+  if(sim(hu,en)>=.6)return true;
+  const w=hu.toLowerCase().match(/[a-z']+|[^\s\d.,!?;:"]+/g)||[];if(!w.length)return false;
+  const e=w.filter(x=>EN_W.has(x)).length;
+  return e>=2&&e/w.length>=.25&&!/[áéíóöőúüű]/i.test(hu);
+}
 async function translate(en){
   const key=norm(en);if(cache.has(key))return cache.get(key);
   const ctx=context.slice(-4).map(c=>"EN: "+c.en+"\nHU: "+c.hu).join("\n");
-  const txt=await callClaude([{type:"text",text:SYS+(ctx?"\n\nPrevious lines for consistency:\n"+ctx:"")+"\n\nTranslate this line. Reply with the Hungarian text only, nothing else. If it is not clear dialogue (menu text, OCR garbage, fragments, only a few stray letters) reply with exactly "-" and nothing else. Never comment, explain or apologise, never say that you do not understand, never describe the input: the reply is read aloud to the player as dialogue.\n\nEN: "+en}],400);
-  const hu=cleanHu(en,txt);
+  const txt=await callClaude([{type:"text",text:SYS+(ctx?"\n\nPrevious lines for consistency:\n"+ctx:"")+"\n\nTranslate this line. Reply with the Hungarian text only, nothing else. If it is not clear dialogue (menu text, OCR garbage, fragments, only a few stray letters) reply with exactly - (a single hyphen) and nothing else. Never comment, explain or apologise, never say that you do not understand, never describe the input: the reply is read aloud to the player as dialogue.\n\nEN: "+en}],400);
+  let hu=cleanHu(en,txt);
+  if(hu&&looksEnglish(hu,en)){   // the answer must be Hungarian: ask once more, else drop it
+    dbg("angol válasz, újrakérem");
+    hu=cleanHu(en,await callClaude([{type:"text",text:SYS+"\n\nTranslate this English line into HUNGARIAN. Reply with the Hungarian translation only, never English.\n\nEN: "+en}],400));
+    if(hu&&looksEnglish(hu,en))hu="";
+  }
   cache.set(key,hu);return hu;
 }
 async function visionRead(blob){
@@ -517,7 +529,7 @@ const slog=[];function sdbg(t){slog.push(t);slog.splice(0,slog.length-8);dbg(t)}
 let dbgLines=[];function dbg(s){if(!S.debug)return;dbgLines.push(s);dbgLines=dbgLines.slice(-4);$("dbg").textContent=dbgLines.join("\n")}
 
 let workers=[],readSeq=0,doneSeq=0;
-if(location.hash==="#test")window.__t={commit,sayable,cleanHu};   // automated tests only
+if(location.hash==="#test")window.__t={commit,sayable,cleanHu,looksEnglish};   // automated tests only
 async function tickOcr(v){
   if(Date.now()<ocrHoldUntil)return;
   for(const x of workers)if(x.busy&&Date.now()-x.since>8000&&!x.dead){   // a hung recognizer: replace it
