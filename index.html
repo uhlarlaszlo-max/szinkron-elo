@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0c0e13">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Szinkron Élő</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Rubik:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0c0e13;--panel:#151922;--line:#262c38;--ink:#eef1f6;--mute:#9aa3b2;--yel:#ffe14d;--teal:#3ad6c0;--red:#ff6b6b}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Rubik,system-ui,sans-serif;overflow-x:clip;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.wrap{max-width:820px;margin:0 auto;padding:12px max(3vw,10px) 40px}
+header{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+h1{font-size:21px;line-height:1.1;margin:0}
+h1 span{display:block;color:var(--mute);font-weight:400;font-size:14px;margin-top:3px}
+.pill{font-size:13px;padding:6px 10px;border-radius:99px;background:var(--panel);border:1px solid var(--line);color:var(--mute);white-space:nowrap}
+.pill.on{color:#071;background:var(--teal);border-color:var(--teal);color:#06231f}
+.pill.busy{background:var(--yel);border-color:var(--yel);color:#111}
+.vf{position:relative;aspect-ratio:16/9;background:#000;border-radius:14px;overflow:hidden;border:1px solid var(--line)}
+.vf video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.zone{position:absolute;left:var(--l,3%);right:var(--r,3%);top:var(--t,62%);bottom:var(--b,2%);border:2px solid var(--yel);border-radius:8px;box-shadow:0 0 0 999px rgba(0,0,0,.4);pointer-events:none}
+.empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:18px;color:var(--mute)}
+.empty b{display:block;color:var(--ink);font-size:18px;margin-bottom:6px}
+.dbg{position:absolute;left:8px;top:8px;right:8px;font:12px/1.3 ui-monospace,monospace;color:#cfe;background:rgba(0,0,0,.55);padding:4px 6px;border-radius:6px;white-space:pre-wrap;max-height:40%;overflow:hidden}
+.sub{margin-top:12px;background:#000;border:1px solid var(--line);border-radius:14px;padding:16px 18px;min-height:132px;display:flex;flex-direction:column;justify-content:center}
+.tr{font:700 clamp(24px,6vw,40px)/1.22 "Atkinson Hyperlegible",system-ui,sans-serif;color:var(--yel);text-wrap:balance;text-shadow:0 2px 0 #000;transition:opacity .15s}
+.or{font:15px/1.4 "Atkinson Hyperlegible",system-ui,sans-serif;color:var(--mute);margin-top:6px}
+.subonly .vf{display:none}.subonly .sub{min-height:60vh}
+.ctl{display:grid;grid-template-columns:minmax(0,1.5fr) repeat(3,minmax(0,1fr));gap:8px;margin-top:12px}
+button{font:500 15px Rubik,system-ui,sans-serif;min-height:52px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:0 10px;cursor:pointer}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+button.go{background:var(--yel);border-color:var(--yel);color:#111;font-weight:700}
+button.go.stop{background:var(--red);border-color:var(--red)}
+button[aria-pressed=false]{color:var(--mute)}
+.msg{font-size:14px;color:var(--mute);margin:10px 2px 0;min-height:21px}.msg.err{color:var(--red)}
+details{margin-top:14px;background:var(--panel);border:1px solid var(--line);border-radius:14px}
+summary{padding:14px 16px;cursor:pointer;font-weight:500}
+.set{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;padding:0 16px 16px}
+label{font-size:14px;color:var(--mute);display:grid;gap:6px}
+.full{grid-column:1/-1}
+select,input[type=password],input[type=text]{font:16px Rubik,system-ui,sans-serif;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:10px;min-height:44px;padding:0 10px;width:100%}
+input[type=range]{accent-color:var(--yel);width:100%;min-height:30px}
+.chk{display:flex;align-items:center;gap:10px;color:var(--ink)}.chk input{width:22px;height:22px;accent-color:var(--yel)}
+.note{font-size:13px;color:var(--mute);margin:6px 2px 0}
+h2{font-size:17px;margin:22px 2px 8px}
+ol{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+li{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px}
+li time{font-size:13px;color:var(--mute);white-space:nowrap}
+li .o{font-size:13px;color:var(--mute)}
+li button{min-height:40px;font-size:14px}
+@media(max-width:600px){.ctl{grid-template-columns:repeat(3,minmax(0,1fr))}.ctl .go{grid-column:1/-1}.set{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<div class="wrap" id="app">
+<header>
+  <h1>Szinkron Élő<span>Angol játékfelirat → magyar, élő kamerából</span></h1>
+  <div class="pill" id="state" role="status">Készenlét</div>
+</header>
+
+<div class="vf" id="vf">
+  <video id="vid" playsinline muted autoplay></video>
+  <div class="empty" id="empty"><div><b>Fordítsd a kamerát a tévé felé</b>Nyomd meg az Indítás gombot. A sárga keretbe kerüljön a felirat.</div></div>
+  <div class="zone" id="zone"></div>
+  <div class="dbg" id="dbg" hidden></div>
+</div>
+
+<div class="sub" aria-live="polite">
+  <div class="tr" id="tr">A magyar felirat itt jelenik meg.</div>
+  <div class="or" id="or"></div>
+</div>
+
+<div class="ctl">
+  <button class="go" id="go" type="button">▶ Indítás</button>
+  <button id="voiceBtn" type="button" aria-pressed="true">🔊 Hang</button>
+  <button id="viewBtn" type="button" aria-pressed="false">Csak felirat</button>
+  <button id="fsBtn" type="button">⛶ Teljes</button>
+</div>
+<p class="msg" id="msg"></p>
+
+<details id="setBox">
+  <summary>Beállítások</summary>
+  <div class="set">
+    <label class="full">Anthropic API-kulcs (csak ezen a telefonon tárolódik)
+      <input type="password" id="key" autocomplete="off" placeholder="sk-ant-…">
+    </label>
+    <label>Felismerés
+      <select id="mode">
+        <option value="ocr">Telefonon (gyors, ingyenes OCR)</option>
+        <option value="vision">Claude képfelismerés (pontosabb, lassabb)</option>
+      </select>
+    </label>
+    <label>Fordító modell
+      <select id="model">
+        <option value="claude-haiku-5-5">Claude Haiku 5.5 (leggyorsabb, legolcsóbb)</option>
+        <option value="claude-opus-5-5">Claude Opus 5.5 (legjobb minőség, drágább)</option>
+      </select>
+    </label>
+    <label>Felirat színe a képen
+      <select id="ink">
+        <option value="light">Világos (fehér/sárga) szöveg</option>
+        <option value="dark">Sötét szöveg</option>
+        <option value="none">Nincs szűrés</option>
+      </select>
+    </label>
+    <label>Magyar hang
+      <select id="voice"><option value="">Alapértelmezett</option></select>
+    </label>
+    <label>Beszéd tempója: <span id="rateOut"></span>
+      <input type="range" id="rate" min="0.8" max="1.8" step="0.05" value="1.25">
+    </label>
+    <label>Kontraszt-küszöb: <span id="thrOut"></span>
+      <input type="range" id="thr" min="100" max="240" step="5" value="175">
+    </label>
+    <label>Zóna teteje: <span id="tOut"></span><input type="range" id="t" min="0" max="90" step="1" value="62"></label>
+    <label>Zóna alja: <span id="bOut"></span><input type="range" id="b" min="10" max="100" step="1" value="98"></label>
+    <label>Zóna bal széle: <span id="lOut"></span><input type="range" id="l" min="0" max="45" step="1" value="5"></label>
+    <label>Zóna jobb széle: <span id="rOut"></span><input type="range" id="r" min="55" max="100" step="1" value="95"></label>
+    <label class="chk full"><input type="checkbox" id="interrupt" checked> Új sornál szakítsa meg a felolvasást (jobb szinkron)</label>
+    <label class="chk full"><input type="checkbox" id="debug"> Felismert nyers szöveg mutatása a kamerán</label>
+  </div>
+</details>
+
+<h2>Előzmények</h2>
+<ol id="hist"></ol>
+<p class="note" id="histEmpty">Még nincs lefordított sor.</p>
+<p class="note">Tipp: állítsd a telefont stabilan (állvány, könyvkupac), töltsd ki a sárga kerettel a felirat sávját, és kapcsold ki a szoba fényét, ami tükröződik a tévén. A kamera képe nem hagyja el a telefont, kivéve a „Claude képfelismerés” módban; az angol szöveg a fordításhoz az Anthropic API-hoz megy.</p>
+</div>
+
+<script src="vendor/tesseract.min.js"></script>
+<script>
+{
+const $=id=>document.getElementById(id);
+const S={key:"",mode:"ocr",model:"claude-haiku-5-5",ink:"light",voice:"",rate:1.25,thr:175,t:62,b:98,l:5,r:95,interrupt:true,debug:false,speak:true,subonly:false};
+try{Object.assign(S,JSON.parse(localStorage.getItem("szinkron-elo")||"{}"))}catch(e){}
+const save=()=>{try{localStorage.setItem("szinkron-elo",JSON.stringify(S))}catch(e){}};
+
+let stream=null,running=false,worker=null,ocrBusy=false,loopT=null,wake=null;
+let prevRead="",stableText="",lastSent="",lastSig=null,lastSeen=0,pending=null,translating=false,visionBusy=false,backoff=0;
+const cache=new Map(),context=[];let history=[];
+const crop=document.createElement("canvas"),tiny=document.createElement("canvas");tiny.width=64;tiny.height=16;
+
+const setState=(t,c)=>{const s=$("state");s.textContent=t;s.className="pill"+(c?" "+c:"")};
+const msg=(t,err)=>{$("msg").textContent=t||"";$("msg").className="msg"+(err?" err":"")};
+
+/* ---------- settings UI ---------- */
+function zoneUi(){const z=$("zone").style;z.setProperty("--t",S.t+"%");z.setProperty("--b",(100-S.b)+"%");z.setProperty("--l",S.l+"%");z.setProperty("--r",(100-S.r)+"%")}
+function rng(id,f){const el=$(id),o=$(id+"Out");el.value=S[id];const sh=()=>o.textContent=f(+el.value);sh();
+  el.addEventListener("input",()=>{S[id]=+el.value;if(id==="t"&&S.t>S.b-8)S.t=S.b-8;if(id==="b"&&S.b<S.t+8)S.b=S.t+8;sh();zoneUi();save()})}
+["t","b","l","r"].forEach(k=>rng(k,v=>v+"%"));
+rng("rate",v=>v.toFixed(2).replace(".",",")+"×");rng("thr",v=>String(v));
+for(const k of ["key","mode","model","ink"]){$(k).value=S[k];$(k).addEventListener("change",e=>{S[k]=e.target.value.trim();save();if(k==="mode"){lastSig=null}})}
+for(const k of ["interrupt","debug"]){$(k).checked=S[k];$(k).addEventListener("change",e=>{S[k]=e.target.checked;save();$("dbg").hidden=!S.debug})}
+$("dbg").hidden=!S.debug;zoneUi();
+if(!S.key)$("setBox").open=true;
+
+function voiceUi(){$("voiceBtn").setAttribute("aria-pressed",String(S.speak));$("voiceBtn").textContent=S.speak?"🔊 Hang":"🔇 Néma"}
+voiceUi();$("voiceBtn").addEventListener("click",()=>{S.speak=!S.speak;save();voiceUi();if(!S.speak)speechSynthesis.cancel()});
+function viewUi(){$("app").classList.toggle("subonly",S.subonly);$("viewBtn").setAttribute("aria-pressed",String(S.subonly));$("viewBtn").textContent=S.subonly?"Kamera":"Csak felirat"}
+viewUi();$("viewBtn").addEventListener("click",()=>{S.subonly=!S.subonly;save();viewUi()});
+$("fsBtn").addEventListener("click",()=>{const d=document;(d.fullscreenElement?d.exitFullscreen():d.documentElement.requestFullscreen?.())?.catch?.(()=>{})});
+
+let voices=[];
+function loadVoices(){
+  voices=("speechSynthesis" in window?speechSynthesis.getVoices():[]).filter(v=>/^hu/i.test(v.lang));
+  const sel=$("voice");sel.length=1;
+  voices.forEach(v=>{const o=document.createElement("option");o.value=v.name;o.textContent=v.name;sel.append(o)});
+  sel.value=voices.some(v=>v.name===S.voice)?S.voice:"";
+}
+if("speechSynthesis" in window){loadVoices();speechSynthesis.addEventListener?.("voiceschanged",loadVoices)}
+$("voice").addEventListener("change",e=>{S.voice=e.target.value;save()});
+
+/* ---------- text helpers ---------- */
+const norm=s=>(s||"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+function sim(a,b){a=norm(a);b=norm(b);if(!a&&!b)return 1;if(!a||!b)return 0;
+  a=a.slice(0,240);b=b.slice(0,240);let p=Array.from({length:b.length+1},(_,i)=>i);
+  for(let i=1;i<=a.length;i++){let c=[i];for(let j=1;j<=b.length;j++)c[j]=Math.min(p[j]+1,c[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1));p=c}
+  return 1-p[b.length]/Math.max(a.length,b.length)}
+function cleanOcr(data){
+  const lines=(data.lines||[]).filter(l=>l.confidence>=50).map(l=>l.text.trim())
+    .filter(t=>{const letters=(t.match(/[A-Za-z]/g)||[]).length;return letters>=3&&letters/t.replace(/\s/g,"").length>=.6});
+  return lines.join(" ").replace(/\s+/g," ").replace(/[|_~]+/g,"").trim();
+}
+
+/* ---------- frame capture ---------- */
+function grab(v,forOcr){
+  const W=v.videoWidth,H=v.videoHeight;
+  // object-fit:cover maps the visible box onto the video; compute visible region
+  const box=$("vf").getBoundingClientRect(),va=W/H,ba=box.width/box.height;
+  let vx=0,vy=0,vw=W,vh=H;if(va>ba){vw=H*ba;vx=(W-vw)/2}else{vh=W/ba;vy=(H-vh)/2}
+  const sx=vx+vw*S.l/100,sy=vy+vh*S.t/100,sw=vw*(S.r-S.l)/100,sh=vh*(S.b-S.t)/100;
+  const scale=Math.min(1,(forOcr?1400:1280)/sw);
+  crop.width=Math.round(sw*scale);crop.height=Math.round(sh*scale);
+  const c=crop.getContext("2d",{willReadFrequently:true});c.drawImage(v,sx,sy,sw,sh,0,0,crop.width,crop.height);
+  const tc=tiny.getContext("2d",{willReadFrequently:true});tc.drawImage(crop,0,0,64,16);
+  const d=tc.getImageData(0,0,64,16).data,sig=new Float32Array(1024);
+  for(let i=0;i<1024;i++)sig[i]=d[i*4]*.3+d[i*4+1]*.59+d[i*4+2]*.11;
+  if(forOcr&&S.ink!=="none"){
+    const img=c.getImageData(0,0,crop.width,crop.height),p=img.data,T=S.thr;
+    for(let i=0;i<p.length;i+=4){const y=p[i]*.3+p[i+1]*.59+p[i+2]*.11;
+      const on=S.ink==="light"?y>=T:y<=255-T;const o=on?0:255;p[i]=p[i+1]=p[i+2]=o}
+    c.putImageData(img,0,0);
+  }
+  return sig;
+}
+const diff=(a,b)=>{if(!a||!b)return 999;let s=0;for(let i=0;i<a.length;i++)s+=Math.abs(a[i]-b[i]);return s/a.length};
+
+/* ---------- Claude API ---------- */
+async function callClaude(content,maxTokens){
+  if(!S.key)throw{ui:"Add meg az API-kulcsot a Beállításokban."};
+  const body={model:S.model,max_tokens:maxTokens,output_config:{effort:"low"},messages:[{role:"user",content}]};
+  const headers={"content-type":"application/json","x-api-key":S.key,"anthropic-version":"2026-10-21","anthropic-dangerous-direct-browser-access":"true"};
+  if(S.model==="claude-opus-5-5"){headers["anthropic-beta"]="server-side-fallback-2026-07-01";body.fallbacks="default"}
+  const r=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers,body:JSON.stringify(body)});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok){const e=j.error||{};if(r.status===429)backoff=Date.now()+8000;
+    throw{ui:r.status===401?"Hibás API-kulcs.":r.status===429?"Túl sok kérés, rövid szünet…":"API-hiba ("+r.status+"): "+(e.message||"")}}
+  if(j.stop_reason==="refusal")return"";
+  return (j.content||[]).filter(b=>b.type==="text").map(b=>b.text).join("").trim();
+}
+const SYS="You dub English video game subtitles into Hungarian for a player in real time. Translate into natural, spoken, colloquial Hungarian that sounds right when read aloud by a voice actor; keep character and place names unchanged; keep it about as short as the original. Fix obvious OCR errors silently.";
+async function translate(en){
+  const key=norm(en);if(cache.has(key))return cache.get(key);
+  const ctx=context.slice(-4).map(c=>"EN: "+c.en+"\nHU: "+c.hu).join("\n");
+  const txt=await callClaude([{type:"text",text:SYS+(ctx?"\n\nPrevious lines for consistency:\n"+ctx:"")+"\n\nTranslate this line. Reply with the Hungarian text only, nothing else. If it is clearly not dialogue (menu noise, garbage), reply with an empty line.\n\nEN: "+en}],1500);
+  const hu=txt.replace(/^HU:\s*/i,"").trim();cache.set(key,hu);return hu;
+}
+async function visionRead(blob){
+  const b64=await new Promise(res=>{const fr=new FileReader();fr.onload=()=>res(String(fr.result).split(",")[1]);fr.readAsDataURL(blob)});
+  const txt=await callClaude([{type:"image",source:{type:"base64",media_type:"image/jpeg",data:b64}},
+    {type:"text",text:SYS+"\n\nThe image is a phone-camera crop of a TV showing the subtitle area of a game. Read the English dialogue subtitle (ignore HUD, button prompts, menus). Reply with JSON only: {\"found\":true|false,\"speaker\":\"\",\"en\":\"\",\"hu\":\"\"}"}],2000);
+  const m=txt.match(/\{[\s\S]*\}/);if(!m)return null;try{return JSON.parse(m[0])}catch(e){return null}
+}
+
+/* ---------- output ---------- */
+function show(en,hu,speaker){
+  $("tr").textContent=(speaker?speaker+": ":"")+hu;$("or").textContent=en;
+  context.push({en,hu});if(context.length>8)context.shift();
+  history.unshift({t:new Date().toLocaleTimeString("hu-HU"),en,hu:(speaker?speaker+": ":"")+hu});history=history.slice(0,50);renderHist();
+  if(S.speak)speak(hu);
+}
+function speak(text){
+  if(!("speechSynthesis" in window))return;
+  if(S.interrupt)speechSynthesis.cancel();
+  const u=new SpeechSynthesisUtterance(text);u.lang="hu-HU";u.rate=S.rate;
+  const v=voices.find(v=>v.name===S.voice)||voices[0];if(v)u.voice=v;
+  speechSynthesis.speak(u);
+}
+function renderHist(){
+  const ol=$("hist");ol.textContent="";$("histEmpty").hidden=history.length>0;
+  for(const h of history){const li=document.createElement("li"),tm=document.createElement("time"),d=document.createElement("div"),b=document.createElement("button");
+    tm.textContent=h.t;const a=document.createElement("div");a.textContent=h.hu;const o=document.createElement("div");o.className="o";o.textContent=h.en;
+    d.append(a,o);b.type="button";b.textContent="▶";b.setAttribute("aria-label","Újra felolvas");b.addEventListener("click",()=>speak(h.hu));li.append(tm,d,b);ol.append(li)}
+}
+function clearSub(){$("tr").textContent="";$("or").textContent=""}
+
+/* ---------- pipeline ---------- */
+async function pump(){
+  if(translating||!pending||Date.now()<backoff)return;
+  const en=pending;pending=null;translating=true;setState("Fordítok…","busy");const t0=performance.now();
+  try{const hu=await translate(en);if(hu)show(en,hu);dbg("fordítás "+Math.round(performance.now()-t0)+" ms");msg("")}
+  catch(e){msg(e.ui||"Hálózati hiba a fordításnál.",true)}
+  finally{translating=false;if(running)setState("Élő","on");if(pending)pump()}
+}
+function commit(en){
+  if(sim(en,lastSent)>=.82)return;          // same line still on screen
+  lastSent=en;pending=en;pump();
+}
+let dbgLines=[];function dbg(s){if(!S.debug)return;dbgLines.push(s);dbgLines=dbgLines.slice(-4);$("dbg").textContent=dbgLines.join("\n")}
+
+async function tickOcr(v){
+  if(ocrBusy||!worker)return;
+  const sig=grab(v,true);
+  if(diff(sig,lastSig)<2.5&&prevRead===stableText){checkEmpty();return}  // nothing changed
+  lastSig=sig;ocrBusy=true;const t0=performance.now();
+  try{
+    const {data}=await worker.recognize(crop);
+    const text=cleanOcr(data);dbg("OCR "+Math.round(performance.now()-t0)+" ms: "+(text||"—"));
+    if(text){lastSeen=Date.now();
+      // typewriter effect / noise: wait until two reads agree
+      if(sim(text,prevRead)>=.9){stableText=text;commit(text)}
+    }
+    prevRead=text;checkEmpty();
+  }catch(e){dbg("OCR hiba")}finally{ocrBusy=false}
+}
+async function tickVision(v){
+  if(visionBusy||Date.now()<backoff)return;
+  const sig=grab(v,false);if(diff(sig,lastSig)<5){checkEmpty();return}
+  lastSig=sig;visionBusy=true;setState("Olvasok…","busy");const t0=performance.now();
+  try{const blob=await new Promise(r=>crop.toBlob(r,"image/jpeg",.8));const j=await visionRead(blob);
+    dbg("Claude "+Math.round(performance.now()-t0)+" ms: "+(j&&j.en||"—"));
+    if(j&&j.found&&j.hu){lastSeen=Date.now();if(sim(j.en,lastSent)<.82){lastSent=j.en;show(j.en,j.hu,j.speaker)}}
+    msg("")}
+  catch(e){msg(e.ui||"Hálózati hiba.",true)}finally{visionBusy=false;if(running)setState("Élő","on")}
+}
+function checkEmpty(){if(lastSeen&&Date.now()-lastSeen>3500){clearSub();lastSent="";lastSeen=0}}
+
+function loop(){
+  if(!running)return;const v=$("vid");
+  if(v.videoWidth)(S.mode==="vision"?tickVision(v):tickOcr(v));
+  loopT=setTimeout(loop,S.mode==="vision"?700:180);
+}
+
+async function ensureWorker(){
+  if(worker||S.mode!=="ocr")return;
+  if(!window.Tesseract)throw{ui:"Az OCR-motor nem töltődött be."};
+  msg("OCR-motor betöltése… (első alkalommal ~10 mp)");
+  worker=await Tesseract.createWorker("eng",1,{workerPath:new URL("vendor/worker.min.js",location.href).href,corePath:new URL("vendor/",location.href).href,langPath:new URL("vendor/lang",location.href).href});
+  await worker.setParameters({tessedit_pageseg_mode:"6",preserve_interword_spaces:"1"});
+}
+async function start(){
+  if(!S.key){$("setBox").open=true;$("key").focus();msg("Előbb add meg az API-kulcsot.",true);return}
+  try{
+    // speech must be unlocked from a tap on iOS
+    if("speechSynthesis" in window){const u=new SpeechSynthesisUtterance(" ");u.volume=0;speechSynthesis.speak(u)}
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30}},audio:false});
+    const v=$("vid");v.srcObject=stream;await v.play().catch(()=>{});$("empty").hidden=true;
+    await ensureWorker();
+    try{wake=await navigator.wakeLock?.request("screen")}catch(e){}
+    running=true;lastSig=null;prevRead="";stableText="";lastSent="";
+    $("go").textContent="■ Leállítás";$("go").classList.add("stop");setState("Élő","on");msg("Figyelem a feliratot…");loop();
+  }catch(e){msg(e.ui||(e&&e.name==="NotAllowedError"?"A kamera-engedélyt megtagadták. Engedélyezd a böngésző beállításaiban.":"Nem sikerült elindítani a kamerát: "+(e&&e.message||e)),true);stop()}
+}
+function stop(){
+  running=false;clearTimeout(loopT);
+  if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}
+  try{wake&&wake.release()}catch(e){}wake=null;
+  $("go").textContent="▶ Indítás";$("go").classList.remove("stop");setState("Készenlét");
+}
+$("go").addEventListener("click",()=>running?stop():start());
+document.addEventListener("visibilitychange",async()=>{if(!document.hidden&&running){try{wake=await navigator.wakeLock?.request("screen")}catch(e){}}});
+$("mode").addEventListener("change",()=>{if(running)ensureWorker().catch(e=>msg(e.ui,true))});
+renderHist();
+if("serviceWorker" in navigator&&location.protocol==="https:")navigator.serviceWorker.register("sw.js").catch(()=>{});
+}
+</script>
+</body>
+</html>
